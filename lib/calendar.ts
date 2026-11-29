@@ -39,9 +39,22 @@ import { getMasterProfile } from './masters';
 // Свой календарь для каждого деплоя — см. MASTER_TELEGRAM_ID в pages/api/*.ts
 // и MASTER_NAME в lib/admin.ts про аналогичные параметры. По умолчанию —
 // текущий деплой (Аня).
-const CALENDAR_ID =
-  (process.env.GOOGLE_CALENDAR_ID ?? '').trim() ||
+// Запасной календарь — Анин (старый деплой). Для любого другого профиля
+// без GOOGLE_CALENDAR_ID запасного нет: иначе клиенты другого мастера
+// бронировались бы в Анином календаре (та же логика, что у
+// lib/masterTelegramId.ts).
+const LEGACY_ANYA_CALENDAR_ID =
   '5e40406c76b8c676638fea6ef53cd3207a2ec754c6d0c5113d04a1a52d5c820d@group.calendar.google.com';
+
+export function resolveCalendarId(raw: string | undefined, profileId: string): string {
+  const v = (raw ?? '').trim();
+  if (v) return v;
+  if (profileId === 'anya') return LEGACY_ANYA_CALENDAR_ID;
+  console.error(`GOOGLE_CALENDAR_ID не задан для профиля "${profileId}" — календарь недоступен`);
+  return 'missing-calendar-id';
+}
+
+const CALENDAR_ID = resolveCalendarId(process.env.GOOGLE_CALENDAR_ID, getMasterProfile().id);
 
 const SLOT_TAG = {
   consultation: '[ПРИЁМ]',

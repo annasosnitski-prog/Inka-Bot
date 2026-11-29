@@ -9,7 +9,7 @@ import { buildResponderPrompt, clientPriceReasons, projectTotalEstimate } from '
 import { buildAdminPrompt } from '../lib/admin';
 import { getCampaign } from '../lib/campaigns';
 import { resolveMasterTelegramId } from '../lib/masterTelegramId';
-import { tagDisplayLabel, tagsForRequest, busyMarkerForTag } from '../lib/calendar';
+import { tagDisplayLabel, tagsForRequest, busyMarkerForTag, resolveCalendarId } from '../lib/calendar';
 import { parseAddSlotCommand } from '../lib/addSlotParser';
 import { inkaRepliesSinceStep, lastInkaStep, type DialogEntry } from '../lib/dialogLog';
 
@@ -206,6 +206,9 @@ ok('lastInkaStep: старая история → undefined', lastInkaStep(h([un
 // Telegram-id мастера: чужой запасной id только для Ани
 ok('id из env', resolveMasterTelegramId('123456', 'platon') === 123456);
 ok('Платон без id → null (не id Ани)', resolveMasterTelegramId(undefined, 'platon') === null);
+ok('календарь из env', resolveCalendarId('cal@x', 'platon') === 'cal@x');
+ok('Платон без календаря → не Анин календарь', !resolveCalendarId(undefined, 'platon').includes('group.calendar.google.com'));
+ok('Аня без календаря → старый Анин', resolveCalendarId('', 'anya').includes('group.calendar.google.com'));
 ok('Платон с мусором → null', resolveMasterTelegramId('abc', 'platon') === null);
 ok('Аня без id → запасной старого деплоя', resolveMasterTelegramId('', 'anya') === 457343487);
 
