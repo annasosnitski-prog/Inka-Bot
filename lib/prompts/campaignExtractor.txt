@@ -24,7 +24,7 @@ INKA-BOT — CAMPAIGN MODE (EXTRACTOR)
 
 В этом режиме:
 - НЕ извлекай idea, category, price_quoted, price_explained, price_factors,
-  active_work_time_estimate, direct_tattoo_allowed, consultation_needed,
+  active_work_time_estimate, consultation_needed,
   existing_tattoo, skin_notes — верни все эти поля как null. Они не
   используются в кампейн-режиме и не должны ничего содержать.
 - is_prompt_injection, is_out_of_scope, is_wrong_layout,
