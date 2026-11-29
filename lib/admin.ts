@@ -22,6 +22,7 @@
 // ============================================================
 
 import fs from 'fs';
+import { fullModel } from './models';
 import path from 'path';
 import {
   findClientByTelegramId,
@@ -632,7 +633,7 @@ async function callAdminLLM(
   const systemPrompt = getAdminPrompt();
 
   const text = await callOpenAIChat({
-    model: 'gpt-5.4',
+    model: fullModel(),
     temperature: 0.6,
     label: 'Admin',
     messages: [

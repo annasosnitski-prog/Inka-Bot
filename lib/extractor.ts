@@ -5,6 +5,7 @@
 // ============================================================
 
 import fs from 'fs';
+import { extractorModel } from './models';
 import path from 'path';
 import type {
   Intent,
@@ -223,7 +224,7 @@ export async function runExtractor(input: ExtractorInput): Promise<ExtractorOutp
   }
 
   const rawText = await callOpenAIChat({
-    model: 'gpt-5.4-mini',
+    model: extractorModel(),
     temperature: 0,
     responseFormatJson: true,
     label: 'Extractor',

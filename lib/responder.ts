@@ -6,6 +6,7 @@
 // ============================================================
 
 import fs from 'fs';
+import { fullModel, miniModel } from './models';
 import path from 'path';
 import type { ClientCard, NextStep } from './stateMachine';
 import { callOpenAIChat } from './openai';
@@ -137,7 +138,7 @@ const PRECISION_CRITICAL_STEPS: ReadonlySet<NextStep> = new Set<NextStep>([
 ]);
 
 function pickResponderModel(step: NextStep): string {
-  return PRECISION_CRITICAL_STEPS.has(step) ? 'gpt-5.4' : 'gpt-5.4-mini';
+  return PRECISION_CRITICAL_STEPS.has(step) ? fullModel() : miniModel();
 }
 
 export async function runResponder(input: ResponderInput): Promise<string> {
