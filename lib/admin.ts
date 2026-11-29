@@ -11,6 +11,7 @@
 //   /портрет [имя|пересылка] — психологический портрет + подготовка (LLM)
 //   /история [имя|пересылка] — вся переписка клиент↔Инка текстом
 //   /ссылка [имя|пересылка] — кликабельные ссылки, чтобы написать клиенту лично
+//   /клиенты [все|7д|неделя|месяц] — список клиентов со ссылками
 //   /расписание [сегодня|неделя|месяц] — календарь Ани из Google
 //   /добавить <тег> <день> <время> — открыть новый слот в календаре
 //   /закрой <тату|приём> <дата> <время> [имя] — заблокировать время
@@ -28,6 +29,7 @@ import path from 'path';
 import {
   findClientByTelegramId,
   findClientsByName,
+  listClientsUpdatedSince,
   findAllClientRecordsByTelegramId,
   upsertClient,
   type ClientRecord,
@@ -47,6 +49,7 @@ import { parseAddSlotCommand, parseCloseCommand, parseDeleteCommand } from './ad
 import { callOpenAIChat, type ChatContentPart } from './openai';
 import { getDepositAmount, applyProfilePlaceholders, getMasterProfile, type MasterProfile } from './masters';
 import { getTelegramFileDataUrl, escapeHtml, clientContactLinks } from './telegramApi';
+import { parseClientsPeriod, formatClientsList, periodCutoffMs } from './adminClients';
 
 export interface AdminMessage {
   text: string | null;
@@ -69,6 +72,7 @@ const INVOICE_CMDS = ['/счёт', '/счет', '/invoice', 'счёт', 'сче�
 const PORTRAIT_CMDS = ['/портрет', '/portrait', 'портрет'];
 const HISTORY_CMDS = ['/история', '/history', 'история'];
 const LINK_CMDS = ['/ссылка', '/link', 'ссылка'];
+const CLIENTS_CMDS = ['/клиенты', '/clients', 'клиенты'];
 const SCHEDULE_CMDS = ['/расписание', '/schedule', 'расписание'];
 const ADD_SLOT_CMDS = ['/добавить', '/добавь', '/add', 'добавить', 'добавь'];
 const CLOSE_SLOT_CMDS = ['/закрой', '/закрыть', 'закрой', 'закрыть', '/close', 'close'];
@@ -159,6 +163,9 @@ export async function runAdmin(msg: AdminMessage): Promise<AdminResult> {
   }
   if (LINK_CMDS.includes(firstWord)) {
     return await handleLink(msg, rest);
+  }
+  if (CLIENTS_CMDS.includes(firstWord)) {
+    return { reply: await handleClients(rest), html: true };
   }
   if (SCHEDULE_CMDS.includes(firstWord)) {
     return { reply: await handleSchedule(rest) };
@@ -259,6 +266,17 @@ function ambiguousList(records: ClientRecord[]): string {
     return `• ${name}${uname}${details ? ` — ${details}` : ''}`;
   });
   return 'нашла несколько:\n' + lines.join('\n') + '\nуточни имя точнее или перешли сообщение клиента.';
+}
+
+// ----------------------------------------------------------
+// /ссылка и /клиенты — ссылки «написать клиенту» (ответ в HTML)
+// ----------------------------------------------------------
+
+async function handleClients(arg: string): Promise<string> {
+  const days = parseClientsPeriod(arg);
+  if (days === undefined) return 'не поняла период. примеры: /клиенты, /клиенты 7д, /клиенты неделя, /клиенты месяц';
+  const records = await listClientsUpdatedSince(periodCutoffMs(days));
+  return formatClientsList(records, days);
 }
 
 // ----------------------------------------------------------
