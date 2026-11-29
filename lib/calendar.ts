@@ -186,25 +186,57 @@ export interface AvailableSlot {
 // т.к. мастер и большинство клиентов в Хайфе/Израиле. Используется
 // ТОЛЬКО для отображения — bookSlot() и матчинг "первый/второй" в
 // Extractor-е продолжают работать с чистым event.id, не с этой строкой.
-export function formatSlotForDisplay(slot: AvailableSlot): string {
+export type SlotLocale = 'ru' | 'he' | 'en';
+
+// Язык показа слотов — по языку клиента: иврит/кириллица по тексту
+// последнего сообщения, иначе по language_code Telegram, иначе русский
+// (как раньше). Реальный баг (клиент на иврите): список окон приходил
+// русскими строками, и бот отвечал на русском целиком.
+export function detectSlotLocale(clientText: string | null | undefined, telegramLanguageCode?: string | null): SlotLocale {
+  const t = clientText ?? '';
+  if (/[\u0590-\u05FF]/.test(t)) return 'he';
+  if (/[а-яё]/i.test(t)) return 'ru';
+  const code = (telegramLanguageCode ?? '').toLowerCase();
+  if (code.startsWith('he') || code === 'iw') return 'he';
+  if (code.startsWith('en')) return 'en';
+  return 'ru';
+}
+
+const TAG_LABELS: Record<SlotLocale, { chat: string; studio: string }> = {
+  ru: { chat: ' (по переписке)', studio: ' (в студии)' },
+  he: { chat: ' (בצ\'אט)', studio: ' (בסטודיו)' },
+  en: { chat: ' (by chat)', studio: ' (in the studio)' },
+};
+
+function tagLabelFor(tag: SlotTag | null, locale: SlotLocale): string {
+  if (locale === 'ru') return tagDisplayLabel(tag);
+  const base = tagDisplayLabel(tag);
+  if (base === ' (по переписке)') return TAG_LABELS[locale].chat;
+  if (base === ' (в студии)') return TAG_LABELS[locale].studio;
+  return base;
+}
+
+export function formatSlotForDisplay(slot: AvailableSlot, locale: SlotLocale = 'ru'): string {
   const date = new Date(slot.start);
-  const dayName = date.toLocaleDateString('ru-RU', {
+  const intl = locale === 'he' ? 'he-IL' : locale === 'en' ? 'en-GB' : 'ru-RU';
+  const dayName = date.toLocaleDateString(intl, {
     weekday: 'long',
     timeZone: 'Asia/Jerusalem',
   });
-  const dayMonth = date.toLocaleDateString('ru-RU', {
+  const dayMonth = date.toLocaleDateString(intl, {
     day: 'numeric',
     month: 'long',
     timeZone: 'Asia/Jerusalem',
   });
-  const time = date.toLocaleTimeString('ru-RU', {
+  const time = date.toLocaleTimeString(intl, {
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
     timeZone: 'Asia/Jerusalem',
   });
   // Пометка формата ("(по переписке)"/"(в студии)"/"(walk-in)") — чтобы
   // клиент понимал, что выбирает, когда в одном списке разные виды слотов.
-  return `${dayName}, ${dayMonth}, ${time}${tagDisplayLabel(slot.tag ?? null)}`;
+  return `${dayName}, ${dayMonth}, ${time}${tagLabelFor(slot.tag ?? null, locale)}`;
 }
 
 // ----------------------------------------------------------

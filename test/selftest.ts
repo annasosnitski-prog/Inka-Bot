@@ -32,6 +32,7 @@ import {
   tagDisplayLabel,
   busyMarkerForTag,
   formatSlotForDisplay,
+  detectSlotLocale,
   isBotBooking,
   computeDayBlockInfo,
   familyOfTag,
@@ -767,6 +768,15 @@ eq('label тату — пусто', tagDisplayLabel('[ТАТУ]'), '');
 // formatSlotForDisplay: [ОКНО] не дописывает никакой пометки клиенту
 const walkinSlot: AvailableSlot = { id: 'e1', summary: '[ОКНО] окно', start: '2026-07-17T12:00:00+03:00', end: '2026-07-17T14:00:00+03:00', tag: '[ОКНО]' };
 ok('дисплей слота [ОКНО] не содержит (walk-in)', !formatSlotForDisplay(walkinSlot).includes('walk-in'));
+// Язык слотов — по языку клиента (иврит не получает русский список)
+const consSlot: AvailableSlot = { id: 'e2', summary: '[КОНС] конс', start: '2026-11-30T10:00:00+02:00', end: '2026-11-30T11:00:00+02:00', tag: '[КОНС]' };
+eq('локаль: иврит по тексту', detectSlotLocale('סגור', 'ru'), 'he');
+eq('локаль: кириллица по тексту', detectSlotLocale('привет', 'he'), 'ru');
+eq('локаль: цифра → language_code he', detectSlotLocale('1', 'he'), 'he');
+eq('локаль: по умолчанию ru', detectSlotLocale('1', null), 'ru');
+ok('слот на иврите без кириллицы', !/[а-яё]/i.test(formatSlotForDisplay(consSlot, 'he')));
+ok('слот на иврите с пометкой «בסטודיו»', formatSlotForDisplay(consSlot, 'he').includes('בסטודיו'));
+eq('слот по умолчанию русский (как раньше)', formatSlotForDisplay(consSlot).endsWith('(в студии)'), true);
 // busyMarkerForTag: маркер занятости по тегу (сами тексты маркеров — вне
 // объёма переименования тегов, остаются как есть).
 eq('бронь [ТАТУ] → ОЖИДАЕТ ПРЕДОПЛАТЫ', busyMarkerForTag('[ТАТУ]', 'tattoo'), 'ОЖИДАЕТ ПРЕДОПЛАТЫ');

@@ -14,7 +14,7 @@ import type { ClientCard, MessageSignals, NextStep } from '../../lib/stateMachin
 import { runResponder } from '../../lib/responder';
 import { runAdmin } from '../../lib/admin';
 import { appendDialogTurn, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
-import { getAvailableSlots, bookSlot, formatSlotForDisplay } from '../../lib/calendar';
+import { getAvailableSlots, bookSlot, formatSlotForDisplay, detectSlotLocale } from '../../lib/calendar';
 import type { BookingType, AvailableSlot } from '../../lib/calendar';
 import {
   sendTelegramMessage,
@@ -706,6 +706,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // текущий state действительно находится в слот-флоу. Раньше одного
     // routeChosen + phone было достаточно, поэтому уже забронированный
     // клиент мог зря триггерить календарь на любом follow-up сообщении.
+    // Слоты показываем на языке клиента (иврит/русский/английский).
+    const slotLocale = detectSlotLocale(lastMessageForRecord, telegramLanguageCode);
     let liveCard = mergedCard;
     let slotsDisplay: string[] | null = null;
     let rawSlots: AvailableSlot[] | null = null;
@@ -775,7 +777,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       try {
         const slots = await getAvailableSlots(slotType, 3, excludeIds);
         liveCard = { ...mergedCard, slot_options: slots.map((s) => s.id) };
-        slotsDisplay = slots.map(formatSlotForDisplay);
+        slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl, slotLocale));
         rawSlots = slots;
         if (!alreadyConfirmed) {
           nextStep = getNextStep(liveCard, signals);
@@ -821,7 +823,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           const held = wider.find((sl) => sl.id === bookingSlotId);
           if (held) {
             rawSlots = [...(rawSlots ?? []), held];
-            slotsDisplay = [...(slotsDisplay ?? []), formatSlotForDisplay(held)];
+            slotsDisplay = [...(slotsDisplay ?? []), formatSlotForDisplay(held, slotLocale)];
             liveCard = { ...liveCard, slot_options: [...(liveCard.slot_options ?? []), bookingSlotId] };
           }
         } catch (lookupErr) {
@@ -843,7 +845,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           chosen_slot_id: null,
           slot_options: freshSlots.map((s) => s.id),
         };
-        slotsDisplay = freshSlots.map(formatSlotForDisplay);
+        slotsDisplay = freshSlots.map((sl) => formatSlotForDisplay(sl, slotLocale));
         nextStep = nextStep === 'campaign_confirm_slot' ? 'campaign_show_slots' : 'slot_taken_pick_again';
       } else {
         const pickedIndex = liveCard.slot_options?.indexOf(bookingSlotId) ?? -1;
@@ -1017,7 +1019,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             ? contactAnswerToMaster && contactDetails
               ? `📞 ${who} оставил(а) контакт для связи: ${contactDetails}.`
               : null
-            : buildMasterNotification(nextStep, notifyLabel, username, lastMessageForRecord, contactDetails);
+            : buildMasterNotification(
+              nextStep,
+              notifyLabel,
+              username,
+              lastMessageForRecord,
+              contactDetails,
+              recentHistory
+                .filter((t) => t.from === 'client')
+                .slice(-4)
+                .map((t) => `"${t.text}"`)
+                .join(' · ')
+            );
 
     const extraNotes: string[] = [];
     if (isCreatingSecondProject) {
@@ -1293,13 +1306,19 @@ function clientCardToAirtableFields(
   };
 }
 
+// Сообщение клиента в листе ожидания похоже на новое пожелание по дню/времени
+// (цифра, день недели на иврите/русском/английском).
+const WAITING_PREFERENCE_RE =
+  /\d|יום|ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת|понедельн|вторник|сред[ау]|четверг|пятниц|суббот|воскресен|\b(mon|tue|wed|thu|fri|sat|sun)/i;
+
 // Текст уведомления мастеру для шагов, где Ане нужно что-то узнать или сделать.
 function buildMasterNotification(
   step: NextStep,
   clientLabel: string,
   username: string,
   lastMessage: string,
-  contactDetails = ''
+  contactDetails = '',
+  clientHistory = ''
 ): string | null {
   const who = username ? `${clientLabel} (@${username})` : clientLabel;
   switch (step) {
@@ -1323,7 +1342,16 @@ function buildMasterNotification(
       // Reached only right after Inka asked what doesn't fit (day/time) and
       // whether there's a preference (see NextStep slot_preference_clarify)
       // — lastMessage here IS that answer, in the client's own words.
-      return `⏳ ${who} посмотрел(а) предложенные времена, но ни одно не подошло. Предпочтение по дню/времени: "${lastMessage}" — подходящих вариантов пока нет, спишись, когда появятся.`;
+      // Пожелание клиент часто дописывает следующими сообщениями («четверг
+      // или пятница» → «около 13-14»), поэтому прикладываем последние
+      // реплики клиента и контакт — иначе мастеру нечего искать.
+      return `⏳ ${who} посмотрел(а) предложенные времена, но ни одно не подошло. Предпочтение по дню/времени: "${lastMessage}"${clientHistory ? `\nПоследние сообщения клиента: ${clientHistory}` : ''}${contactDetails ? `\nКонтакт: ${contactDetails}.` : ''}\nПодходящих вариантов пока нет, спишись, когда появятся.`;
+    case 'waiting_slots_followup_chat':
+      // Клиент уже в листе ожидания и назвал новые дни/время — без пинга
+      // мастер этого не узнает (раньше такие уточнения терялись).
+      return WAITING_PREFERENCE_RE.test(lastMessage)
+        ? `⏳ ${who} (лист ожидания) уточнил(а) пожелание по времени: "${lastMessage}"${contactDetails ? `\nКонтакт: ${contactDetails}.` : ''}`
+        : null;
     case 'no_more_slots_waiting':
       return `⏳ ${who} в листе ожидания — подходящих слотов сейчас нет.${contactDetails ? ` Контакт: ${contactDetails}.` : ''}`;
     default:
