@@ -10,6 +10,7 @@
 //   /счёт  [имя|пересылка]  — сводка по клиенту: идея, цена, предоплата
 //   /портрет [имя|пересылка] — психологический портрет + подготовка (LLM)
 //   /история [имя|пересылка] — вся переписка клиент↔Инка текстом
+//   /ссылка [имя|пересылка] — кликабельные ссылки, чтобы написать клиенту лично
 //   /расписание [сегодня|неделя|месяц] — календарь Ани из Google
 //   /добавить <тег> <день> <время> — открыть новый слот в календаре
 //   /закрой <тату|приём> <дата> <время> [имя] — заблокировать время
@@ -45,7 +46,7 @@ import {
 import { parseAddSlotCommand, parseCloseCommand, parseDeleteCommand } from './addSlotParser';
 import { callOpenAIChat, type ChatContentPart } from './openai';
 import { getDepositAmount, applyProfilePlaceholders, getMasterProfile, type MasterProfile } from './masters';
-import { getTelegramFileDataUrl } from './telegramApi';
+import { getTelegramFileDataUrl, escapeHtml, clientContactLinks } from './telegramApi';
 
 export interface AdminMessage {
   text: string | null;
@@ -57,6 +58,7 @@ export interface AdminMessage {
 
 export interface AdminResult {
   reply: string;
+  html?: boolean; // reply — HTML (parse_mode=HTML)
 }
 
 // ----------------------------------------------------------
@@ -66,6 +68,7 @@ export interface AdminResult {
 const INVOICE_CMDS = ['/счёт', '/счет', '/invoice', 'счёт', 'счет'];
 const PORTRAIT_CMDS = ['/портрет', '/portrait', 'портрет'];
 const HISTORY_CMDS = ['/история', '/history', 'история'];
+const LINK_CMDS = ['/ссылка', '/link', 'ссылка'];
 const SCHEDULE_CMDS = ['/расписание', '/schedule', 'расписание'];
 const ADD_SLOT_CMDS = ['/добавить', '/добавь', '/add', 'добавить', 'добавь'];
 const CLOSE_SLOT_CMDS = ['/закрой', '/закрыть', 'закрой', 'закрыть', '/close', 'close'];
@@ -153,6 +156,9 @@ export async function runAdmin(msg: AdminMessage): Promise<AdminResult> {
   }
   if (HISTORY_CMDS.includes(firstWord)) {
     return { reply: await handleHistory(msg, rest) };
+  }
+  if (LINK_CMDS.includes(firstWord)) {
+    return await handleLink(msg, rest);
   }
   if (SCHEDULE_CMDS.includes(firstWord)) {
     return { reply: await handleSchedule(rest) };
@@ -271,6 +277,34 @@ async function handleInvoice(msg: AdminMessage, nameArg: string): Promise<string
     return ambiguousList(t.records);
   }
   return formatInvoice(t.record.fields);
+}
+
+// ----------------------------------------------------------
+// /ссылка — кликабельные ссылки на клиента (tg://user?id, t.me, WhatsApp)
+// ----------------------------------------------------------
+
+async function handleLink(msg: AdminMessage, nameArg: string): Promise<AdminResult> {
+  const t = await resolveTarget(msg, nameArg);
+  if (t.kind === 'no_query') {
+    return { reply: 'чью ссылку дать? перешли сообщение клиента боту или напиши: /ссылка Имя' };
+  }
+  if (t.kind === 'none') {
+    return { reply: 'не нашла такого клиента в базе. проверь имя или перешли его сообщение боту.' };
+  }
+  if (t.kind === 'ambiguous') {
+    return { reply: ambiguousList(t.records) };
+  }
+  const f = t.record.fields;
+  const who = f.name ?? f.username ?? 'клиент';
+  // telegram_id в Airtable числовой (в таблице «1234,0») — берём целое.
+  const tgId = Math.trunc(Number(f.telegram_id));
+  if (!Number.isFinite(tgId) || tgId <= 0) {
+    return { reply: `у ${who} нет telegram_id в базе.` };
+  }
+  return {
+    reply: `🔗 ${escapeHtml(String(who))}: ${clientContactLinks(tgId, f.username ?? '', f.phone ?? '')}`,
+    html: true,
+  };
 }
 
 // ----------------------------------------------------------
