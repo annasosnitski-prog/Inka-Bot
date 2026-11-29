@@ -31,6 +31,8 @@ export type LeadStatus =
   // select field — see getNextStep/getCardPatchForStep 'slot_preference_clarify'.
   | 'slots_shown_clarifying'
   | 'consultation_booked'
+  // Legacy: прямая бронь тату с предоплатой (до 2026-11-29). Новые карточки
+  // этот статус не получают; старые ведутся как обычная запись.
   | 'tattoo_booked_waiting_payment'
   | 'waiting_slots'
   | 'waiting_slots_pinged'
@@ -49,7 +51,6 @@ export type Category =
 export type YesNo = 'yes' | 'no' | null;
 export type ExistingTattoo = 'no' | 'cover' | 'modification' | 'scar_work' | null;
 export type ContactChannel = 'telegram' | 'whatsapp' | null;
-export type PaymentStatus = 'none' | 'waiting_prepayment' | 'waiting_confirmation' | 'paid' | null;
 export type ClientType =
   | '1_undefined'
   | '2_reference'
@@ -60,7 +61,7 @@ export type ClientType =
 
 // Transient message-level routing signals introduced in v2.
 export type ServiceFit = 'allowed' | 'needs_clarification' | 'not_offered' | null;
-export type PhotoPurpose = 'payment_proof' | 'reference' | 'other' | 'unknown' | null;
+export type PhotoPurpose = 'reference' | 'other' | 'unknown' | null;
 
 export interface ClientCard {
   telegram_id: number;
@@ -72,7 +73,6 @@ export interface ClientCard {
   placement: string | null;
   first_tattoo: YesNo;
   existing_tattoo: ExistingTattoo;
-  direct_tattoo_allowed: YesNo;
   consultation_needed: YesNo;
   active_work_time_estimate: string | null;
   price_quoted: string | null;
@@ -90,7 +90,6 @@ export interface ClientCard {
   contact_channel: ContactChannel;
   social_link: string | null;
   social_asked: YesNo;
-  payment_status: PaymentStatus;
   client_type: ClientType;
   skin_notes: string | null;
   spam_count: 0 | 1 | 2 | 3;
@@ -98,9 +97,7 @@ export interface ClientCard {
   slot_options: string[] | null;
   booked_slot_display: string | null;
   booked_slot_start_iso: string | null;
-  payment_reminder_sent: YesNo;
   booked_at: string | null;
-  payment_reminder_early_sent: YesNo;
   reference_asked: YesNo;
   // One-time gate, parallel to reference_asked: has the value-before-price
   // beat (pricing principle + co-design invitation + honest heads-up on the
@@ -259,7 +256,7 @@ export type NextStep =
   | 'service_fit_unconfirmed_followup_chat'
   | 'service_gate_followup_chat'
   | 'new_project_after_booking'
-  | 'clarify_booked_photo'
+  | 'booked_photo_forwarded'
   | 'handle_photo_no_caption'
   | 'ask_idea'
   | 'ask_placement'
@@ -310,7 +307,6 @@ export type NextStep =
   | 'slot_held_ask_contacts'
   | 'ask_contact_channel'
   | 'ask_social'
-  | 'show_tattoo_slots'
   | 'show_consultation_slots'
   | 'slot_taken_pick_again'
   | 'unclear_slot_choice'
@@ -319,9 +315,7 @@ export type NextStep =
   | 'no_more_slots_waiting'
   | 'waiting_slots_followup_chat'
   | 'reschedule_requested_ping_master'
-  | 'confirm_slot_awaiting_payment'
   | 'confirm_consultation_booked'
-  | 'payment_screenshot_received'
   | 'booked_followup_chat'
   // First explicit decline, no reason given with it: ONE question about
   // what's stopping them, before accepting it as final. See decline_reason_asked.
@@ -353,9 +347,9 @@ function hasSlots(card: ClientCard): boolean {
 
 // Contacts the booking itself needs: phone + name always; contact channel
 // only for a consultation held in chat. Never book without them.
-function missingBookingContacts(card: ClientCard, isConsultation: boolean): boolean {
+function missingBookingContacts(card: ClientCard): boolean {
   if (!card.phone || !card.client_name) return true;
-  return isConsultation && !card.contact_channel && getMasterProfile().consultationMode === 'chat';
+  return !card.contact_channel && getMasterProfile().consultationMode === 'chat';
 }
 
 // The window this message books: a fresh pick, or — when the client picked
@@ -380,13 +374,9 @@ export function getEffectivePickedSlotId(card: ClientCard, signals: MessageSigna
 // (phone → name → channel → slots). Only when the client himself asks
 // "when can I come?" and real slots exist does the time come first — the
 // contacts are then asked after the pick (slot_held_ask_contacts).
-function bookingContactsOrSlots(
-  card: ClientCard,
-  signals: MessageSignals,
-  isConsultation: boolean
-): NextStep {
-  const slotStep: NextStep = isConsultation ? 'show_consultation_slots' : 'show_tattoo_slots';
-  if (missingBookingContacts(card, isConsultation)) {
+function bookingContactsOrSlots(card: ClientCard, signals: MessageSignals): NextStep {
+  const slotStep: NextStep = 'show_consultation_slots';
+  if (missingBookingContacts(card)) {
     if (signals.client_asks_for_slots && hasSlots(card)) return slotStep;
     if (!card.phone) return 'ask_phone';
     if (!card.client_name) return 'ask_name';
@@ -399,13 +389,12 @@ function bookingContactsOrSlots(
 // consultation (or, on a consultation-route project, for the time) while
 // the tattoo info is still being collected goes straight to booking the
 // free consultation — the master clarifies the rest in person. No price is
-// named on this path (diagnosis is not complete). Never for a confirmed
-// direct (bot-booked) tattoo, and only before the price — after it the
-// normal booking flow already covers this. Persisted via
+// named on this path (diagnosis is not complete). Only before the price —
+// after it the normal booking flow already covers this. Persisted via
 // consultation_needed='yes' + wants_to_book='yes' (getCardPatchForStep), so
 // the next messages (phone, name, slot pick) stay on this route.
 export function isEarlyConsultation(card: ClientCard, signals: MessageSignals): boolean {
-  if (card.direct_tattoo_allowed === 'yes' || card.price_shown === 'yes') return false;
+  if (card.price_shown === 'yes') return false;
   if (signals.client_wants_consultation) return true;
   if (card.consultation_needed !== 'yes') return false;
   return !!signals.client_asks_for_slots || card.wants_to_book === 'yes';
@@ -432,9 +421,8 @@ function getPostBookingBriefStep(card: ClientCard, signals: MessageSignals): Nex
 // A valid pick (fresh or held): book only with full contacts, otherwise
 // hold the window and ask for what is missing.
 function confirmOrHold(card: ClientCard): NextStep {
-  const isConsultation = card.direct_tattoo_allowed !== 'yes';
-  if (missingBookingContacts(card, isConsultation)) return 'slot_held_ask_contacts';
-  return isConsultation ? 'confirm_consultation_booked' : 'confirm_slot_awaiting_payment';
+  if (missingBookingContacts(card)) return 'slot_held_ask_contacts';
+  return 'confirm_consultation_booked';
 }
 
 export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep {
@@ -491,7 +479,7 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
   // can answer). getCardPatchForStep sets consultation_needed='yes' to match.
   if (signals.client_wants_master_contact) {
     if (card.service_fit === 'needs_clarification') {
-      return bookingContactsOrSlots(card, signals, true);
+      return bookingContactsOrSlots(card, signals);
     }
     return 'master_contact_requested';
   }
@@ -511,7 +499,14 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
   // "needs_clarification", freshServiceFit null) instead of reaching
   // slots_shown/slots_shown_clarifying below.
   if (effectiveServiceFit === 'not_offered') {
-    return freshServiceFit != null ? 'handle_service_not_offered' : 'service_gate_followup_chat';
+    if (freshServiceFit == null) return 'service_gate_followup_chat';
+    // Stop-limit: every fresh refusal (style/size/zone) is counted in
+    // spam_count (see getCardPatchForStep). After two refusals a third
+    // attempt to push an unsupported request ends the dialog the same way
+    // as persistent off-topic messages: final polite close, then silence,
+    // and the master is notified (see buildMasterNotification).
+    if (card.spam_count >= 2) return 'handle_out_of_scope_block';
+    return 'handle_service_not_offered';
   }
   if (!signals.client_picked_slot_id && effectiveServiceFit === 'needs_clarification') {
     if (freshServiceFit == null) return 'service_gate_followup_chat';
@@ -561,32 +556,17 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
     const postBookingBrief = getPostBookingBriefStep(card, signals);
     if (postBookingBrief) return postBookingBrief;
 
-    // v2: a generic photo is NOT proof of payment. Production always supplies
-    // photo_purpose explicitly (possibly null/unknown). The absent-key branch
-    // exists only for older internal callers/tests predating the v2 contract.
-    if (
-      card.lead_status === 'tattoo_booked_waiting_payment' &&
-      card.has_photo_this_message &&
-      card.payment_status !== 'waiting_confirmation' &&
-      card.payment_status !== 'paid'
-    ) {
-      const hasPhotoPurposeSignal =
-        Object.prototype.hasOwnProperty.call(signals, 'photo_purpose');
-      if (!hasPhotoPurposeSignal) return 'payment_screenshot_received';
-      if (signals.photo_purpose === 'payment_proof') return 'payment_screenshot_received';
-      if (signals.photo_purpose === 'unknown' || signals.photo_purpose == null) {
-        return 'clarify_booked_photo';
-      }
-    }
+    // Фото после записи (референс, место, у старых карточек — скрин
+    // предоплаты): бот его не разбирает, а пересылает мастеру — дальше с
+    // клиентом связывается мастер.
+    if (card.has_photo_this_message) return 'booked_photo_forwarded';
     return 'booked_followup_chat';
   }
 
   const isWaitingForSlots =
     card.lead_status === 'waiting_slots' || card.lead_status === 'waiting_slots_pinged';
   if (isWaitingForSlots) {
-    if (hasSlots(card)) {
-      return card.direct_tattoo_allowed === 'yes' ? 'show_tattoo_slots' : 'show_consultation_slots';
-    }
+    if (hasSlots(card)) return 'show_consultation_slots';
     if (signals.client_wants_other_slots || signals.client_asks_for_more_slots) {
       return 'no_more_slots_waiting';
     }
@@ -637,19 +617,19 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
     // comes back on the next turn via slots_shown_clarifying above.
     if (signals.client_wants_other_slots) return 'slot_preference_clarify';
     if (signals.client_asks_for_more_slots) {
-      if (hasSlots(card)) {
-        return card.direct_tattoo_allowed === 'yes'
-          ? 'show_tattoo_slots'
-          : 'show_consultation_slots';
-      }
+      if (hasSlots(card)) return 'show_consultation_slots';
       return 'no_more_slots_waiting';
     }
+    // Уже переспросили номер на прошлом ходу, а клиент снова не выбрал —
+    // значит, он не выбирает из списка (пишет другие дни/время, "ни один не
+    // подходит"). Не просим номер по кругу, а спрашиваем, что подошло бы.
+    if (signals.last_inka_step === 'unclear_slot_choice') return 'slot_preference_clarify';
     return 'unclear_slot_choice';
   }
 
   // Client asked for the consultation before the diagnosis is complete —
   // book it now instead of continuing the questionnaire.
-  if (isEarlyConsultation(card, signals)) return bookingContactsOrSlots(card, signals, true);
+  if (isEarlyConsultation(card, signals)) return bookingContactsOrSlots(card, signals);
 
   // Diagnosis / pricing inputs.
   if (!card.idea) return 'ask_idea';
@@ -732,25 +712,12 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
     return card.decline_followup_asked === 'yes' ? 'declined_followup_chat' : 'all_done';
   }
 
-  // Direct tattoo route.
-  if (card.direct_tattoo_allowed === 'yes') {
-    if (!card.price_quoted) return 'quote_price';
-    // «Первая ли тату» — необязательный вопрос про клиента, он спрашивается
-    // раньше, вместе со сбором информации (ask_existing_tattoo_or_skin), и
-    // запись не блокирует.
-    // Соцсеть спрашиваем уже после записи (см. confirm_*), не перед слотами.
-    return bookingContactsOrSlots(card, signals, false);
-  }
-
-  // Consultation route.
-  if (card.consultation_needed === 'yes') {
-    // Очная консультация: клиент придёт сам, связь остаётся в телеграме —
-    // канал не спрашиваем. Канал нужен, только когда консультация в переписке
-    // (см. missingBookingContacts).
-    return bookingContactsOrSlots(card, signals, true);
-  }
-
-  return 'quote_price';
+  // Клиент хочет записаться. Единая схема для всех мастеров (Anna,
+  // 2026-11-29): бот записывает только на консультацию, дальше мастер сам
+  // связывается с клиентом. Прямой записи на тату и предоплаты через бота
+  // нет. Канал связи спрашиваем, только когда консультация в переписке
+  // (см. missingBookingContacts). Соцсеть — уже после записи.
+  return bookingContactsOrSlots(card, signals);
 }
 
 export interface CardPatch {
@@ -759,7 +726,6 @@ export interface CardPatch {
   chosen_slot_id?: string | null;
   wants_to_book?: YesNo;
   slot_options?: string[] | null;
-  payment_status?: PaymentStatus;
   social_asked?: YesNo;
   price_shown?: YesNo;
   decline_followup_asked?: YesNo;
@@ -843,6 +809,10 @@ export function getCardPatchForStep(
       return { ...patch, spam_count: 2 };
     case 'handle_out_of_scope_block':
       return { ...patch, spam_count: 3, lead_status: 'blocked' };
+    case 'handle_service_not_offered': {
+      const next = Math.min((card.spam_count ?? 0) + 1, 2);
+      return { ...patch, spam_count: next as 0 | 1 | 2 };
+    }
     case 'reschedule_requested_ping_master':
       return { ...patch, lead_status: 'waiting_slots_pinged' };
     case 'slot_preference_clarify':
@@ -881,21 +851,10 @@ export function getCardPatchForStep(
     case 'service_fit_unconfirmed_followup_chat':
       return card.price_quoted ? { ...patch, price_shown: 'yes' } : patch;
     // A fresh list drops any earlier hold — the client picks again from it.
-    case 'show_tattoo_slots':
     case 'show_consultation_slots':
       return { ...patch, chosen_slot_id: null, lead_status: 'slots_shown' };
-    case 'confirm_slot_awaiting_payment':
-      return {
-        ...patch,
-        lead_status: 'tattoo_booked_waiting_payment',
-        slot_options: null,
-        payment_status: 'waiting_prepayment',
-        social_asked: 'yes',
-      };
     case 'confirm_consultation_booked':
       return { ...patch, lead_status: 'consultation_booked', slot_options: null, social_asked: 'yes' };
-    case 'payment_screenshot_received':
-      return { ...patch, payment_status: 'waiting_confirmation' };
     default:
       return patch;
   }

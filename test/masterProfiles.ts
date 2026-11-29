@@ -9,9 +9,9 @@ import { buildResponderPrompt, clientPriceReasons, projectTotalEstimate } from '
 import { buildAdminPrompt } from '../lib/admin';
 import { getCampaign } from '../lib/campaigns';
 import { resolveMasterTelegramId } from '../lib/masterTelegramId';
-import { tagDisplayLabel, tagsForRequest, busyMarkerForTag } from '../lib/calendar';
+import { tagDisplayLabel, tagsForRequest, busyMarkerForTag, resolveCalendarId } from '../lib/calendar';
 import { parseAddSlotCommand } from '../lib/addSlotParser';
-import { inkaRepliesSinceStep, lastInkaStep, type DialogEntry } from '../lib/dialogLog';
+import { inkaRepliesSinceStep, consecutiveInkaSteps, lastInkaStep, type DialogEntry } from '../lib/dialogLog';
 
 let passed = 0;
 let failed = 0;
@@ -187,18 +187,17 @@ ok('нет данных → null', projectTotalEstimate('роза || medium, и�
 ok('старый формат → null', projectTotalEstimate('project ≈4800 суммарно') === null);
 ok('слово "итог" в левой части не считается', projectTotalEstimate('итог ≈ 5000₪ || medium') === null);
 
-console.log('\n▶ tattooBooking master принуждает консультацию в коде');
+console.log('\n▶ любой запрос на тату → консультация у всех мастеров (код, не модель)');
 const raw = {
-  idea: 'роза', size: '10 см', category: 'medium', direct_tattoo_allowed: 'yes', consultation_needed: 'no',
+  idea: 'роза', size: '10 см', category: 'medium', consultation_needed: 'no',
 } as unknown as ExtractorOutput;
-withEnv({ MASTER_PROFILE: 'platon', PRICING_PROFILE: undefined }, () => {
-  const n = normalizeExtractorOutput(raw);
-  ok('Платон: средняя работа всё равно на консультацию', n.direct_tattoo_allowed === 'no' && n.consultation_needed === 'yes');
-});
-withEnv({ MASTER_PROFILE: undefined, PRICING_PROFILE: undefined }, () => {
-  const n = normalizeExtractorOutput(raw);
-  ok('Аня: средняя работа может идти прямой записью', n.direct_tattoo_allowed === 'yes');
-});
+for (const id of ['platon', undefined]) {
+  withEnv({ MASTER_PROFILE: id, PRICING_PROFILE: undefined }, () => {
+    const n = normalizeExtractorOutput(raw);
+    ok(`${id ?? 'anya'}: средняя работа → консультация`, n.consultation_needed === 'yes');
+    ok(`${id ?? 'anya'}: прямой записи на тату в выходе экстрактора нет`, !('direct_tattoo_allowed' in n) || (n as unknown as Record<string, unknown>).direct_tattoo_allowed === undefined);
+  });
+}
 
 console.log('\n▶ inkaRepliesSinceStep');
 const h = (steps: (string | undefined)[]): DialogEntry[] =>
@@ -207,6 +206,8 @@ const h = (steps: (string | undefined)[]): DialogEntry[] =>
     { from: 'inka' as const, text: 'i', ts: '', ...(st ? { step: st } : {}) },
   ]);
 ok('шага нет → null', inkaRepliesSinceStep(h(['quote_price']), 'ask_wants_to_book') === null);
+ok('повтор шага: 2 подряд', consecutiveInkaSteps(h(['ask_phone', 'unclear_slot_choice', 'unclear_slot_choice']), 'unclear_slot_choice') === 2);
+ok('повтор шага: прерван другим шагом', consecutiveInkaSteps(h(['unclear_slot_choice', 'ask_phone']), 'unclear_slot_choice') === 0);
 ok('последний ответ — этот шаг → 0', inkaRepliesSinceStep(h(['quote_price', 'ask_wants_to_book']), 'ask_wants_to_book') === 0);
 ok(
   'два ответа после → 2',
@@ -220,6 +221,9 @@ ok('lastInkaStep: старая история → undefined', lastInkaStep(h([un
 // Telegram-id мастера: чужой запасной id только для Ани
 ok('id из env', resolveMasterTelegramId('123456', 'platon') === 123456);
 ok('Платон без id → null (не id Ани)', resolveMasterTelegramId(undefined, 'platon') === null);
+ok('календарь из env', resolveCalendarId('cal@x', 'platon') === 'cal@x');
+ok('Платон без календаря → не Анин календарь', !resolveCalendarId(undefined, 'platon').includes('group.calendar.google.com'));
+ok('Аня без календаря → старый Анин', resolveCalendarId('', 'anya').includes('group.calendar.google.com'));
 ok('Платон с мусором → null', resolveMasterTelegramId('abc', 'platon') === null);
 ok('Аня без id → запасной старого деплоя', resolveMasterTelegramId('', 'anya') === 457343487);
 

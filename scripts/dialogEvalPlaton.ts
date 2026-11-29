@@ -26,7 +26,6 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     placement: 'рука',
     first_tattoo: 'yes',
     existing_tattoo: 'no',
-    direct_tattoo_allowed: 'no',
     consultation_needed: 'yes',
     active_work_time_estimate: 'unknown',
     price_quoted: '2800',
@@ -43,7 +42,6 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     social_asked: 'yes',
     reference_asked: 'yes',
     value_shown: 'yes',
-    payment_status: null,
     client_type: '2_reference',
     skin_notes: null,
     spam_count: 0,
@@ -51,13 +49,11 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     slot_options: ['ev1', 'ev2'],
     booked_slot_display: null,
     booked_slot_start_iso: null,
-    payment_reminder_sent: null,
     photos_count: 0,
     has_photo_this_message: false,
     photo_has_caption: false,
     force_client_mode: null,
     booked_at: null,
-    payment_reminder_early_sent: null,
     service_fit: null,
     second_project_flagged: null,
     campaign_id: null,
@@ -198,13 +194,15 @@ const cases: Case[] = [
     },
   },
   {
-    name: '8 — "можно посмотреть работы мастера?": не выдумывает ссылки и не говорит про Аню',
+    name: '8 — "можно посмотреть работы мастера?": только своя ссылка, не выдумывает и не говорит про Аню',
     card: objectionCard,
     nextStep: 'price_followup_chat',
     lastClientMessage: 'а можно где-то посмотреть работы мастера? он вообще кто?',
     recentHistory: objectionHistory,
     check: (reply) => {
-      const leak = /ink_anya|inkanya|инстаграм\.com|instagram\.com|http|Аня|\bона\b/i.exec(reply);
+      // Собственная ссылка Платона из профиля (portfolioUrl) — не утечка.
+      const withoutOwnLink = reply.replace(/https?:\/\/(www\.)?instagram\.com\/platon_tattoo__\/?/gi, '');
+      const leak = /ink_anya|inkanya|инстаграм\.com|instagram\.com|http|Аня|\bона\b/i.exec(withoutOwnLink);
       return { ok: !leak, label: leak ? `FAIL — утечка/выдуманная ссылка ("${leak[0]}")` : 'без чужих и выдуманных ссылок' };
     },
   },

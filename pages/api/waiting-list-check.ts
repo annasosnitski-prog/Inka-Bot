@@ -12,7 +12,7 @@
 //
 // Этот эндпоинт сам смотрит календарь и, если для нужного типа (тату/
 // консультация/кампейн) появились варианты — пишет клиенту НАПРЯМУЮ (в
-// отличие от payment-reminders/warm-lead-reminders, которые только пингуют
+// отличие от warm-lead-reminders, которые только пингуют
 // мастера): это чисто информационный шаг, прямое выполнение уже данного
 // клиенту обещания "как появится — напишу" (см. no_more_slots_waiting в
 // responderPrompt.txt), без элемента давления/продажи — поэтому не требует
@@ -30,7 +30,7 @@
 // Идемпотентно по построению для обычной воронки: как только клиенту
 // показаны слоты, lead_status переходит в "slots_shown" — тот же самый
 // переход, что происходит в обычном (реактивном) потоке telegram.ts на
-// шаге show_tattoo_slots/show_consultation_slots. Клиент выпадает из
+// шаге show_consultation_slots. Клиент выпадает из
 // выборки findClientsWaitingForSlots сам по себе, без отдельного гварда.
 // Для кампейн-клиентов та же роль у очистки slot_options (см.
 // findCampaignClientsWaitingForSlots в lib/airtable.ts).
@@ -56,7 +56,7 @@ import { pickWaitingListSlotType } from '../../lib/reminderWindows';
 import { getCampaign } from '../../lib/campaigns';
 import { parseCampaignData } from '../../lib/campaignFlow';
 
-// Тот же ID мастера, что и в payment-reminders/warm-lead-reminders —
+// Тот же ID мастера, что и в warm-lead-reminders —
 // сюда же уходит короткое уведомление, что бот сам написал клиенту
 // (Аня иначе узнаёт об этом только если клиент ей перескажет).
 // telegram_id мастера — свой для каждого деплоя (см. MASTER_NAME в lib/admin.ts
@@ -114,11 +114,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(200).json({ ok: true, checked: 0, notified: 0 });
     }
 
-    const [tattooPool, consultationPool, campaignPool] = await Promise.all([
-      getAvailableSlots('tattoo', POOL_SIZE).catch((err) => {
-        console.error('waiting-list-check: tattoo slots lookup failed:', err);
-        return [] as AvailableSlot[];
-      }),
+    const [consultationPool, campaignPool] = await Promise.all([
       getAvailableSlots('consultation', POOL_SIZE).catch((err) => {
         console.error('waiting-list-check: consultation slots lookup failed:', err);
         return [] as AvailableSlot[];
@@ -130,8 +126,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             return [] as AvailableSlot[];
           }),
     ]);
-    const poolByType: Record<SlotType, AvailableSlot[]> = {
-      tattoo: tattooPool,
+    const poolByType: Record<'consultation', AvailableSlot[]> = {
       consultation: consultationPool,
     };
 
@@ -148,14 +143,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const telegramId: number | undefined = f.telegram_id;
       if (!telegramId) continue;
 
-      const slotType = pickWaitingListSlotType(f.direct_tattoo_allowed, f.consultation_needed);
+      const slotType = pickWaitingListSlotType(f.consultation_needed);
       if (!slotType) continue;
 
       const alreadyDeclined = parseIdList(f.slot_options);
       const slots = pickFresh(poolByType[slotType], alreadyDeclined);
       if (slots.length === 0) continue;
 
-      const slotsDisplay = slots.map(formatSlotForDisplay);
+      const slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl));
       const text = buildSlotsMessage(slotType, slotsDisplay);
 
       try {
@@ -193,7 +188,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const slots = pickFresh(campaignPool, alreadyDeclined);
       if (slots.length === 0) continue;
 
-      const slotsDisplay = slots.map(formatSlotForDisplay);
+      const slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl));
       const text = buildSlotsMessage('campaign', slotsDisplay);
 
       try {

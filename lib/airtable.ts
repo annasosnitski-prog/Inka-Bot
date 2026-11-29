@@ -126,50 +126,30 @@ export async function findClientsByName(query: string): Promise<ClientRecord[]> 
   return data.records ?? [];
 }
 
-// Клиенты с тату-бронью, за которую ещё не пришла предоплата и по которой
-// мастеру ещё не отправлялось напоминание — источник для cron-джобы
-// /api/payment-reminders (шаг 6 #4). Именно deposit_status = "waiting_prepayment"
-// (не waiting_confirmation) — если клиент уже прислал скрин, это её забота
-// подтвердить оплату, а не напоминание "клиент ничего не прислал".
-export async function findClientsAwaitingPayment(): Promise<ClientRecord[]> {
-  const formula =
-    `AND({deposit_status} = "waiting_prepayment", {payment_reminder_sent} != "yes", {booked_slot_start_iso} != "")`;
-  const url = `${AIRTABLE_API_URL}?filterByFormula=${encodeURIComponent(formula)}&maxRecords=100`;
-
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Airtable payment-reminder search failed: ${res.status} ${await res.text()}`);
+// Клиенты для команды мастера /клиенты: свежие первыми; если задан cutoffMs —
+// только с updated_at позже него. Сортировка на стороне Airtable, постранично,
+// останавливаемся на первой записи старше границы (максимум 300 записей).
+export async function listClientsUpdatedSince(cutoffMs: number | null): Promise<ClientRecord[]> {
+  const out: ClientRecord[] = [];
+  let offset = '';
+  for (let page = 0; page < 3; page++) {
+    const url =
+      `${AIRTABLE_API_URL}?pageSize=100&sort%5B0%5D%5Bfield%5D=updated_at&sort%5B0%5D%5Bdirection%5D=desc` +
+      (offset ? `&offset=${encodeURIComponent(offset)}` : '');
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` } });
+    if (!res.ok) throw new Error(`Airtable list failed: ${res.status} ${await res.text()}`);
+    const data = await res.json();
+    for (const r of data.records ?? []) {
+      if (cutoffMs !== null) {
+        const t = r.fields?.updated_at ? new Date(r.fields.updated_at).getTime() : NaN;
+        if (!Number.isFinite(t) || t < cutoffMs) return out;
+      }
+      out.push(r);
+    }
+    if (!data.offset) break;
+    offset = data.offset;
   }
-
-  const data = await res.json();
-  return data.records ?? [];
-}
-
-// Клиенты с тату-бронью, ожидающей предоплаты — та же выборка, что и
-// findClientsAwaitingPayment (deposit_status = "waiting_prepayment"), но БЕЗ
-// фильтра по payment_reminder_sent — источник для РАННЕГО окна напоминания
-// (см. pages/api/payment-reminders.ts), у которого свой отдельный гвард
-// payment_reminder_early_sent, не связанный с поздним (≤36ч до слота).
-// Фильтруем по booked_at, а не booked_slot_start_iso — раннее напоминание
-// считает время С МОМЕНТА БРОНИ, не время ДО слота.
-export async function findClientsAwaitingPaymentEarly(): Promise<ClientRecord[]> {
-  const formula =
-    `AND({deposit_status} = "waiting_prepayment", {payment_reminder_early_sent} != "yes", {booked_at} != "")`;
-  const url = `${AIRTABLE_API_URL}?filterByFormula=${encodeURIComponent(formula)}&maxRecords=100`;
-
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Airtable early-payment-reminder search failed: ${res.status} ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  return data.records ?? [];
+  return out;
 }
 
 // Клиенты, которым уже показали цену, но которые ещё не ответили да/нет на

@@ -39,9 +39,22 @@ import { getMasterProfile } from './masters';
 // Свой календарь для каждого деплоя — см. MASTER_TELEGRAM_ID в pages/api/*.ts
 // и MASTER_NAME в lib/admin.ts про аналогичные параметры. По умолчанию —
 // текущий деплой (Аня).
-const CALENDAR_ID =
-  (process.env.GOOGLE_CALENDAR_ID ?? '').trim() ||
+// Запасной календарь — Анин (старый деплой). Для любого другого профиля
+// без GOOGLE_CALENDAR_ID запасного нет: иначе клиенты другого мастера
+// бронировались бы в Анином календаре (та же логика, что у
+// lib/masterTelegramId.ts).
+const LEGACY_ANYA_CALENDAR_ID =
   '5e40406c76b8c676638fea6ef53cd3207a2ec754c6d0c5113d04a1a52d5c820d@group.calendar.google.com';
+
+export function resolveCalendarId(raw: string | undefined, profileId: string): string {
+  const v = (raw ?? '').trim();
+  if (v) return v;
+  if (profileId === 'anya') return LEGACY_ANYA_CALENDAR_ID;
+  console.error(`GOOGLE_CALENDAR_ID не задан для профиля "${profileId}" — календарь недоступен`);
+  return 'missing-calendar-id';
+}
+
+const CALENDAR_ID = resolveCalendarId(process.env.GOOGLE_CALENDAR_ID, getMasterProfile().id);
 
 const SLOT_TAG = {
   consultation: '[ПРИЁМ]',
@@ -85,9 +98,9 @@ export type BookingType = SlotType | 'campaign';
 // [ТАТУ]/[ПРИЁМ] сюда не попадают никогда (это Дневник-сессии, см.
 // шапку файла). Раньше был доп. параметр smallTattoo, разделявший
 // маленькое/большое тату на два разных тега — Аня решила, что это одно
-// и то же по смыслу (любая прямая тату-бронь через бота — это ОКНО,
-// независимо от размера); какие заявки вообще доходят до прямой брони,
-// уже отфильтровано выше по цепочке, в Extractor-е (direct_tattoo_allowed).
+// и то же по смыслу. С 2026-11-29 бот клиентам тату-окна не предлагает
+// вовсе (единая схема: только консультация), 'tattoo' остаётся для команд
+// мастера (/закрой тату, синк Дневника).
 export function tagsForRequest(type: BookingType): SlotTag[] {
   if (type === 'tattoo') return ['[ОКНО]'];
   if (type === 'campaign') return ['[КАМПЕЙН]'];
@@ -186,25 +199,57 @@ export interface AvailableSlot {
 // т.к. мастер и большинство клиентов в Хайфе/Израиле. Используется
 // ТОЛЬКО для отображения — bookSlot() и матчинг "первый/второй" в
 // Extractor-е продолжают работать с чистым event.id, не с этой строкой.
-export function formatSlotForDisplay(slot: AvailableSlot): string {
+export type SlotLocale = 'ru' | 'he' | 'en';
+
+// Язык показа слотов — по языку клиента: иврит/кириллица по тексту
+// последнего сообщения, иначе по language_code Telegram, иначе русский
+// (как раньше). Реальный баг (клиент на иврите): список окон приходил
+// русскими строками, и бот отвечал на русском целиком.
+export function detectSlotLocale(clientText: string | null | undefined, telegramLanguageCode?: string | null): SlotLocale {
+  const t = clientText ?? '';
+  if (/[\u0590-\u05FF]/.test(t)) return 'he';
+  if (/[а-яё]/i.test(t)) return 'ru';
+  const code = (telegramLanguageCode ?? '').toLowerCase();
+  if (code.startsWith('he') || code === 'iw') return 'he';
+  if (code.startsWith('en')) return 'en';
+  return 'ru';
+}
+
+const TAG_LABELS: Record<SlotLocale, { chat: string; studio: string }> = {
+  ru: { chat: ' (по переписке)', studio: ' (в студии)' },
+  he: { chat: ' (בצ\'אט)', studio: ' (בסטודיו)' },
+  en: { chat: ' (by chat)', studio: ' (in the studio)' },
+};
+
+function tagLabelFor(tag: SlotTag | null, locale: SlotLocale): string {
+  if (locale === 'ru') return tagDisplayLabel(tag);
+  const base = tagDisplayLabel(tag);
+  if (base === ' (по переписке)') return TAG_LABELS[locale].chat;
+  if (base === ' (в студии)') return TAG_LABELS[locale].studio;
+  return base;
+}
+
+export function formatSlotForDisplay(slot: AvailableSlot, locale: SlotLocale = 'ru'): string {
   const date = new Date(slot.start);
-  const dayName = date.toLocaleDateString('ru-RU', {
+  const intl = locale === 'he' ? 'he-IL' : locale === 'en' ? 'en-GB' : 'ru-RU';
+  const dayName = date.toLocaleDateString(intl, {
     weekday: 'long',
     timeZone: 'Asia/Jerusalem',
   });
-  const dayMonth = date.toLocaleDateString('ru-RU', {
+  const dayMonth = date.toLocaleDateString(intl, {
     day: 'numeric',
     month: 'long',
     timeZone: 'Asia/Jerusalem',
   });
-  const time = date.toLocaleTimeString('ru-RU', {
+  const time = date.toLocaleTimeString(intl, {
     hour: '2-digit',
     minute: '2-digit',
+    hour12: false,
     timeZone: 'Asia/Jerusalem',
   });
   // Пометка формата ("(по переписке)"/"(в студии)"/"(walk-in)") — чтобы
   // клиент понимал, что выбирает, когда в одном списке разные виды слотов.
-  return `${dayName}, ${dayMonth}, ${time}${tagDisplayLabel(slot.tag ?? null)}`;
+  return `${dayName}, ${dayMonth}, ${time}${tagLabelFor(slot.tag ?? null, locale)}`;
 }
 
 // ----------------------------------------------------------
@@ -1126,4 +1171,51 @@ export async function findEventsOnDate(date: string, family: SlotFamily): Promis
     .map((e) => ({ ...e, parsedTag: tagOf(e.summary) }))
     .filter((e): e is typeof e & { parsedTag: SlotTag } => e.parsedTag !== null && wanted.includes(e.parsedTag))
     .map((e) => ({ id: e.id, summary: e.summary, start: e.start, end: e.end, tag: e.parsedTag }));
+}
+
+// ----------------------------------------------------------
+// ПОДБОР ОКОН ПОД ПОЖЕЛАНИЕ КЛИЕНТА ("чт/пт около 13-14", "3-4 декабря").
+// Чистая функция (без сети): фильтрует уже полученные свободные окна.
+// Дни: совпадение по дате ИЛИ по дню недели (если заданы оба). Часы: начало
+// окна в диапазоне [hour_from, hour_to]. Пустое пожелание → [].
+// ----------------------------------------------------------
+export interface SlotPreferenceFilter {
+  weekdays?: number[] | null;
+  dates?: string[] | null;
+  hour_from?: number | null;
+  hour_to?: number | null;
+}
+
+function jerusalemParts(iso: string): { date: string; weekday: number; hour: number } {
+  const d = new Date(iso);
+  const date = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  const wd = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Asia/Jerusalem' });
+  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(wd);
+  const hour = Number(d.toLocaleTimeString('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Jerusalem' }).slice(0, 2));
+  return { date, weekday, hour };
+}
+
+export function hasSlotPreference(p: SlotPreferenceFilter | null | undefined): boolean {
+  if (!p) return false;
+  return (
+    (Array.isArray(p.weekdays) && p.weekdays.length > 0) ||
+    (Array.isArray(p.dates) && p.dates.length > 0) ||
+    typeof p.hour_from === 'number' ||
+    typeof p.hour_to === 'number'
+  );
+}
+
+export function filterSlotsByPreference(slots: AvailableSlot[], p: SlotPreferenceFilter | null | undefined): AvailableSlot[] {
+  if (!hasSlotPreference(p)) return [];
+  const weekdays = (p!.weekdays ?? []).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+  const dates = (p!.dates ?? []).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+  const from = typeof p!.hour_from === 'number' ? p!.hour_from : 0;
+  const to = typeof p!.hour_to === 'number' ? p!.hour_to : 23;
+  const hasDay = weekdays.length > 0 || dates.length > 0;
+  return slots.filter((slot) => {
+    if (!slot.start || !slot.start.includes('T')) return false;
+    const { date, weekday, hour } = jerusalemParts(slot.start);
+    if (hasDay && !dates.includes(date) && !weekdays.includes(weekday)) return false;
+    return hour >= from && hour <= to;
+  });
 }

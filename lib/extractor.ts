@@ -5,6 +5,7 @@
 // ============================================================
 
 import fs from 'fs';
+import { extractorModel } from './models';
 import path from 'path';
 import type {
   Intent,
@@ -50,6 +51,13 @@ function getExtractorPrompt(includeCampaign: boolean): string {
   return (cachedPromptWithoutCampaign ??= buildExtractorPrompt(undefined, false));
 }
 
+export interface SlotPreference {
+  weekdays?: number[] | null;
+  dates?: string[] | null;
+  hour_from?: number | null;
+  hour_to?: number | null;
+}
+
 export interface ExtractorOutput {
   intent: Intent;
   idea: string | null;
@@ -60,7 +68,6 @@ export interface ExtractorOutput {
   first_tattoo: YesNo;
   category: Category;
   active_work_time_estimate: '<=3h' | '>3h' | 'unknown' | null;
-  direct_tattoo_allowed: YesNo;
   consultation_needed: YesNo;
   price_quoted: string | null;
   price_explained: YesNo;
@@ -95,6 +102,10 @@ export interface ExtractorOutput {
   client_asks_for_slots?: boolean;
   // Client asks for / agrees to a consultation or in-person meeting, any time.
   client_wants_consultation?: boolean;
+  // Пожелание клиента по времени В ЭТОМ сообщении (или уточнение прежнего
+  // из recent_history): дни недели 0=вс..6=сб, конкретные даты YYYY-MM-DD,
+  // часы (Израиль). null — пожелания нет.
+  slot_preference?: SlotPreference | null;
 
   // v2 transient contract signals. They describe THIS message only.
   // Что модель ВИДИТ на референсе этого сообщения (без оценки пригодности).
@@ -196,6 +207,9 @@ export async function runExtractor(input: ExtractorInput): Promise<ExtractorOutp
       active_campaign: input.activeCampaign ?? null,
       last_campaign: input.lastCampaign ?? null,
       is_admin_sender: input.isAdminSender,
+      // Сегодняшняя дата по Израилю — чтобы «в четверг», «3-4 декабря»
+      // превращались в конкретные даты (slot_preference).
+      today_jerusalem: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }),
       recent_history: input.recentHistory,
       message: {
         text: input.messageText,
@@ -223,7 +237,7 @@ export async function runExtractor(input: ExtractorInput): Promise<ExtractorOutp
   }
 
   const rawText = await callOpenAIChat({
-    model: 'gpt-5.4-mini',
+    model: extractorModel(),
     temperature: 0,
     responseFormatJson: true,
     label: 'Extractor',
@@ -246,18 +260,11 @@ export async function runExtractor(input: ExtractorInput): Promise<ExtractorOutp
 export function normalizeExtractorOutput(raw: ExtractorOutput): ExtractorOutput {
   const normalized = { ...raw } as ExtractorOutput;
 
-  // These route constraints are deterministic, so enforce them in code even
-  // if the model misses one in a complex message.
+  // Единая схема для всех мастеров (Anna, 2026-11-29): бот записывает только
+  // на консультацию, прямой записи на тату нет. Любой запрос про тату идёт
+  // по маршруту консультации — в коде, даже если модель промолчала.
   const isTattooRequest = !!normalized.idea || !!normalized.size || !!normalized.category;
-  if (
-    normalized.category === 'large' ||
-    normalized.category === 'body_fit' ||
-    normalized.category === 'project' ||
-    (getMasterProfile().tattooBooking === 'master' && isTattooRequest)
-  ) {
-    normalized.direct_tattoo_allowed = 'no';
-    normalized.consultation_needed = 'yes';
-  }
+  if (isTattooRequest) normalized.consultation_needed = 'yes';
 
   const validServiceFit = new Set<ServiceFit>([
     'allowed',
@@ -268,7 +275,6 @@ export function normalizeExtractorOutput(raw: ExtractorOutput): ExtractorOutput 
   if (!validServiceFit.has(normalized.service_fit ?? null)) normalized.service_fit = null;
 
   const validPhotoPurpose = new Set<PhotoPurpose>([
-    'payment_proof',
     'reference',
     'other',
     'unknown',
