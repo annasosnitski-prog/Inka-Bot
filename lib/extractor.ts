@@ -68,7 +68,6 @@ export interface ExtractorOutput {
   first_tattoo: YesNo;
   category: Category;
   active_work_time_estimate: '<=3h' | '>3h' | 'unknown' | null;
-  direct_tattoo_allowed: YesNo;
   consultation_needed: YesNo;
   price_quoted: string | null;
   price_explained: YesNo;
@@ -261,26 +260,11 @@ export async function runExtractor(input: ExtractorInput): Promise<ExtractorOutp
 export function normalizeExtractorOutput(raw: ExtractorOutput): ExtractorOutput {
   const normalized = { ...raw } as ExtractorOutput;
 
-  // These route constraints are deterministic, so enforce them in code even
-  // if the model misses one in a complex message.
+  // Единая схема для всех мастеров (Anna, 2026-11-29): бот записывает только
+  // на консультацию, прямой записи на тату нет. Любой запрос про тату идёт
+  // по маршруту консультации — в коде, даже если модель промолчала.
   const isTattooRequest = !!normalized.idea || !!normalized.size || !!normalized.category;
-  if (
-    normalized.category === 'large' ||
-    normalized.category === 'body_fit' ||
-    normalized.category === 'project' ||
-    (getMasterProfile().tattooBooking === 'master' && isTattooRequest)
-  ) {
-    normalized.direct_tattoo_allowed = 'no';
-    normalized.consultation_needed = 'yes';
-  }
-  // Мастер сам записывает на сеанс (Платон): прямой записи на тату через
-  // бота нет никогда, даже если в этом сообщении нет idea/size/category,
-  // а модель вернула "yes" по истории. Иначе клиент ушёл бы в маршрут тату
-  // с предоплатой и реквизитами, которых у Платона в боте нет.
-  if (getMasterProfile().tattooBooking === 'master' && normalized.direct_tattoo_allowed === 'yes') {
-    normalized.direct_tattoo_allowed = 'no';
-    normalized.consultation_needed = 'yes';
-  }
+  if (isTattooRequest) normalized.consultation_needed = 'yes';
 
   const validServiceFit = new Set<ServiceFit>([
     'allowed',
@@ -291,7 +275,6 @@ export function normalizeExtractorOutput(raw: ExtractorOutput): ExtractorOutput 
   if (!validServiceFit.has(normalized.service_fit ?? null)) normalized.service_fit = null;
 
   const validPhotoPurpose = new Set<PhotoPurpose>([
-    'payment_proof',
     'reference',
     'other',
     'unknown',

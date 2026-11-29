@@ -45,13 +45,10 @@ import { parseClientsPeriod, formatClientsList, formatClientLinkLine } from '../
 import { formatInvoice, isScheduleRequest, isSlotCommandLine } from '../lib/admin';
 import { formatDialogHistory, type DialogEntry } from '../lib/dialogLog';
 import { parseAddSlotCommand, parseCloseCommand, parseDeleteCommand } from '../lib/addSlotParser';
-import { buildPaymentDetailsBlock } from '../pages/api/telegram';
 import { isProjectRecordClosed, resolveActiveProjects } from '../lib/airtable';
 import { getDepositAmount } from '../lib/masters';
 import { pickVisionTelegramPhoto } from '../lib/telegramApi';
 import {
-  shouldSendLatePaymentReminder,
-  shouldSendEarlyPaymentReminder,
   shouldSendWarmLeadReminder,
   pickWaitingListSlotType,
 } from '../lib/reminderWindows';
@@ -77,7 +74,7 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
   return {
     telegram_id: 1, intent: 'booking', lead_status: 'estimated', category: 'small',
     idea: 'роза', size: '10см', placement: 'предплечье', first_tattoo: 'yes',
-    existing_tattoo: 'no', direct_tattoo_allowed: 'yes', consultation_needed: 'no',
+    existing_tattoo: 'no', consultation_needed: 'yes',
     active_work_time_estimate: '<=3h', price_quoted: '800₪', price_explained: 'yes',
     price_factors: null,
     // price_shown по умолчанию 'yes' в тестовой фабрике, как и social_asked
@@ -113,11 +110,11 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     // большинство тестов ходит воронку ПОСЛЕ offer_value_before_price;
     // тесты именно на этот шаг переопределяют явно.
     value_shown: 'yes',
-    payment_status: null, client_type: '2_reference', skin_notes: null, spam_count: 0,
+    client_type: '2_reference', skin_notes: null, spam_count: 0,
     chosen_slot_id: null, slot_options: ['ev1', 'ev2'], booked_slot_display: null,
-    booked_slot_start_iso: null, payment_reminder_sent: null, photos_count: 0,
+    booked_slot_start_iso: null, photos_count: 0,
     has_photo_this_message: false, photo_has_caption: false, force_client_mode: null,
-    booked_at: null, payment_reminder_early_sent: null, service_fit: null,
+    booked_at: null, service_fit: null,
     second_project_flagged: null,
     campaign_id: null, campaign_collected: null, campaign_handoff_sent: null, campaign_last_id: null, campaign_return_pending: null, lead_source: null, old_photo_asked: null, old_photo_followup_asked: null,
     ...over,
@@ -138,11 +135,11 @@ const step = (c: Partial<ClientCard>, s: Partial<MessageSignals> = {}): NextStep
 // ================= STATE MACHINE =================
 console.log('\n▶ getNextStep — booking flow & phone gate');
 eq('tattoo без телефона → ask_phone', step({}), 'ask_phone');
-eq('tattoo с телефоном → show_tattoo_slots', step({ phone: '0501112233' }), 'show_tattoo_slots');
+eq('tattoo с телефоном → show_consultation_slots', step({ phone: '0501112233' }), 'show_consultation_slots');
 eq('консультация без телефона → ask_phone',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large' }), 'ask_phone');
+  step({ consultation_needed: 'yes', category: 'large' }), 'ask_phone');
 eq('консультация с телефоном → show_consultation_slots',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011' }),
+  step({ consultation_needed: 'yes', category: 'large', phone: '05011' }),
   'show_consultation_slots');
 eq('нет цены → quote_price', step({ price_quoted: null, price_explained: null }), 'quote_price');
 eq('цена есть, wants_to_book null → ask_wants_to_book',
@@ -227,12 +224,12 @@ console.log('\n▶ getNextStep — once yes, always yes (баг с живых т
 console.log('  свалило клиента в all_done — у Extractor нет памяти переписки, чтобы понять, на что отвечает "нет")');
 eq('wants_to_book уже yes, случайный сигнал "no" в ЭТОМ сообщении → всё равно едет дальше, не all_done',
   step({ wants_to_book: 'yes', phone: '05011' }, { client_confirms_booking: 'no' }),
-  'show_tattoo_slots');
+  'show_consultation_slots');
 eq('wants_to_book ещё null, сигнал "no" → всё-таки ask_decline_reason (это настоящий первый отказ)',
   step({ wants_to_book: null }, { client_confirms_booking: 'no' }), 'ask_decline_reason');
 {
   const patchSticky = getCardPatchForStep(
-    'show_tattoo_slots',
+    'show_consultation_slots',
     baseCard({ wants_to_book: 'yes' }),
     sig({ client_confirms_booking: 'no' })
   );
@@ -248,7 +245,7 @@ eq('уже спрашивали, но клиент явно передумал �
   step(
     { wants_to_book: 'no', decline_followup_asked: 'yes', decline_reason_asked: 'yes', phone: '05011' },
     { client_confirms_booking: 'yes' }
-  ), 'show_tattoo_slots');
+  ), 'show_consultation_slots');
 {
   const patchAllDone = getCardPatchForStep('all_done', baseCard({ wants_to_book: 'no' }), sig());
   eq('патч all_done: decline_followup_asked=yes сразу', patchAllDone.decline_followup_asked, 'yes');
@@ -261,7 +258,7 @@ eq('уже спрашивали, но клиент явно передумал �
 console.log('\n▶ getNextStep — price_shown (цену Extractor мог посчитать молча в этом же сообщении,');
 console.log('  но клиенту её ещё никто не называл — баг из реальной переписки, 09.08.2026)');
 eq('цена вычислена, но не показана → quote_price (не пропускаем шаг)',
-  step({ price_shown: null }), 'quote_price');
+  step({ price_shown: null, wants_to_book: null }), 'quote_price');
 eq('цена вычислена И показана → едет дальше по воронке как раньше',
   step({ price_shown: 'yes', phone: null }), 'ask_phone');
 {
@@ -272,42 +269,42 @@ eq('цена вычислена И показана → едет дальше п
 console.log('\n▶ getNextStep — ask_name (обязательно и для тату, и для консультации, сразу после телефона)');
 eq('тату: телефон есть, имя не названо → ask_name',
   step({ phone: '05011', client_name: null }), 'ask_name');
-eq('тату: телефон и имя есть → show_tattoo_slots',
-  step({ phone: '05011', client_name: 'Маша' }), 'show_tattoo_slots');
+eq('тату: телефон и имя есть → show_consultation_slots',
+  step({ phone: '05011', client_name: 'Маша' }), 'show_consultation_slots');
 eq('консультация: телефон есть, имя не названо → ask_name (раньше канала связи)',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', client_name: null }),
+  step({ consultation_needed: 'yes', category: 'large', phone: '05011', client_name: null }),
   'ask_name');
 eq('консультация: имя есть, канал не указан → ask_contact_channel (не ask_name)',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', client_name: 'Оля', contact_channel: null }),
+  step({ consultation_needed: 'yes', category: 'large', phone: '05011', client_name: 'Оля', contact_channel: null }),
   'ask_contact_channel');
 
 console.log('\n▶ getNextStep — ask_contact_channel (только консультация, обязательно, сразу после телефона)');
 eq('консультация: телефон есть, канал не указан → ask_contact_channel',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: null }),
+  step({ consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: null }),
   'ask_contact_channel');
 eq('консультация: телефон и канал есть → show_consultation_slots (не тормозит на ask_social/канале)',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: 'whatsapp' }),
+  step({ consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: 'whatsapp' }),
   'show_consultation_slots');
-eq('тату: канал не указан — НЕ спрашиваем (контакт-канал только для консультации)',
-  step({ phone: '05011', contact_channel: null }), 'show_tattoo_slots');
+eq('Аня (консультация в переписке): канал не указан → ask_contact_channel',
+  step({ phone: '05011', contact_channel: null }), 'ask_contact_channel');
 
 console.log('\n▶ getNextStep — соцсеть НЕ задерживает слоты (спрашиваем после записи)');
-eq('тату: соцсеть ещё не спрашивали → всё равно show_tattoo_slots',
-  step({ phone: '05011', social_asked: null }), 'show_tattoo_slots');
+eq('тату: соцсеть ещё не спрашивали → всё равно show_consultation_slots',
+  step({ phone: '05011', social_asked: null }), 'show_consultation_slots');
 eq('консультация: соцсеть ещё не спрашивали → всё равно show_consultation_slots',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: 'telegram', social_asked: null }),
+  step({ consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: 'telegram', social_asked: null }),
   'show_consultation_slots');
 {
   const p1 = getCardPatchForStep('confirm_consultation_booked', baseCard(), sig());
   eq('патч confirm_consultation_booked: social_asked=yes (спросили в подтверждении)', p1.social_asked, 'yes');
-  const p2 = getCardPatchForStep('confirm_slot_awaiting_payment', baseCard(), sig());
-  eq('патч confirm_slot_awaiting_payment: social_asked=yes', p2.social_asked, 'yes');
+  const p2 = getCardPatchForStep('confirm_consultation_booked', baseCard(), sig());
+  eq('патч confirm_consultation_booked: social_asked=yes', p2.social_asked, 'yes');
 }
 {
   // Очная консультация (Платон): канал не спрашиваем, связь остаётся в телеграме.
   process.env.MASTER_PROFILE = 'platon';
   eq('Платон (очно): канал не указан → сразу show_consultation_slots',
-    step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', client_name: 'Оля', contact_channel: null }),
+    step({ consultation_needed: 'yes', category: 'large', phone: '05011', client_name: 'Оля', contact_channel: null }),
     'show_consultation_slots');
   delete process.env.MASTER_PROFILE;
 }
@@ -352,10 +349,10 @@ eq('фото уже присылал (photos_count>0), референс не с�
 
 console.log('\n▶ getNextStep — offer_value_before_price (ценность перед ценой, один раз за проект)');
 eq('диагностика завершена, value_shown ещё null, цены ещё нет → offer_value_before_price (не quote_price)',
-  step({ value_shown: null, price_shown: null, price_quoted: null, price_explained: null }),
+  step({ value_shown: null, price_shown: null, price_quoted: null, price_explained: null, wants_to_book: null }),
   'offer_value_before_price');
 eq('value_shown уже yes, цены ещё нет → обычный quote_price',
-  step({ value_shown: 'yes', price_shown: null, price_quoted: null, price_explained: null }),
+  step({ value_shown: 'yes', price_shown: null, price_quoted: null, price_explained: null, wants_to_book: null }),
   'quote_price');
 eq('value_shown ещё null, но цена уже показана раньше → всё равно сначала offer_value_before_price',
   step({ value_shown: null }),
@@ -374,18 +371,18 @@ eq('в листе ожидания, слотов всё ещё нет, прос�
 eq('в листе ожидания, явно снова спрашивает варианты → no_more_slots_waiting (осознанный повтор ок)',
   step({ lead_status: 'waiting_slots', phone: '05011', slot_options: [] }, { client_asks_for_more_slots: true }),
   'no_more_slots_waiting');
-eq('в листе ожидания, появились свежие слоты (тату) → show_tattoo_slots',
-  step({ lead_status: 'waiting_slots', phone: '05011', slot_options: ['ev1'] }), 'show_tattoo_slots');
+eq('в листе ожидания, появились свежие слоты (тату) → show_consultation_slots',
+  step({ lead_status: 'waiting_slots', phone: '05011', slot_options: ['ev1'] }), 'show_consultation_slots');
 eq('в листе ожидания, появились свежие слоты (консультация) → show_consultation_slots',
-  step({ lead_status: 'waiting_slots', direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: '05011', slot_options: ['ev1'] }),
+  step({ lead_status: 'waiting_slots', consultation_needed: 'yes', category: 'large', phone: '05011', slot_options: ['ev1'] }),
   'show_consultation_slots');
 eq('waiting_slots_pinged ведёт себя так же, как waiting_slots',
   step({ lead_status: 'waiting_slots_pinged', phone: '05011', slot_options: [] }), 'waiting_slots_followup_chat');
 
 console.log('\n▶ getNextStep — slots shown');
-eq('валидный выбор + телефон → confirm_slot_awaiting_payment',
+eq('валидный выбор + телефон → confirm_consultation_booked',
   step({ lead_status: 'slots_shown', phone: '05011' }, { client_picked_slot_id: 'ev1' }),
-  'confirm_slot_awaiting_payment');
+  'confirm_consultation_booked');
 eq('выбор устаревшего слота → slot_taken_pick_again',
   step({ lead_status: 'slots_shown', phone: '05011' }, { client_picked_slot_id: 'ghost' }),
   'slot_taken_pick_again');
@@ -402,14 +399,14 @@ eq('просит другие слоты → slot_preference_clarify (уточн
 }
 
 console.log('\n▶ getNextStep — слоты раньше телефона (клиент сам спросил про время)');
-eq('нет телефона, клиент спросил "когда можно прийти", слоты есть → show_tattoo_slots',
-  step({ phone: null, client_name: null }, { client_asks_for_slots: true }), 'show_tattoo_slots');
+eq('нет телефона, клиент спросил "когда можно прийти", слоты есть → show_consultation_slots',
+  step({ phone: null, client_name: null }, { client_asks_for_slots: true }), 'show_consultation_slots');
 eq('нет телефона, спросил про время, но слотов нет → ask_phone (лист ожидания без номера не создаём)',
   step({ phone: null, slot_options: [] }, { client_asks_for_slots: true }), 'ask_phone');
 eq('нет телефона, про время не спрашивал → ask_phone (порядок по умолчанию прежний)',
   step({ phone: null }), 'ask_phone');
 eq('консультация, нет телефона, спросил про время → show_consultation_slots',
-  step({ direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', phone: null }, { client_asks_for_slots: true }),
+  step({ consultation_needed: 'yes', category: 'large', phone: null }, { client_asks_for_slots: true }),
   'show_consultation_slots');
 eq('слоты показаны без телефона, клиент выбрал окно → slot_held_ask_contacts (не бронь)',
   step({ lead_status: 'slots_shown', phone: null }, { client_picked_slot_id: 'ev2' }), 'slot_held_ask_contacts');
@@ -422,7 +419,7 @@ eq('телефон есть, имени нет, выбрал окно → slot_h
   eq('патч slot_held_ask_contacts: lead_status не меняется (остаётся slots_shown)', patch.lead_status, undefined);
 }
 eq('окно удержано, клиент прислал номер (имя есть) → бронь по удержанному окну без нового выбора',
-  step({ lead_status: 'slots_shown', phone: '05011', chosen_slot_id: 'ev2' }), 'confirm_slot_awaiting_payment');
+  step({ lead_status: 'slots_shown', phone: '05011', chosen_slot_id: 'ev2' }), 'confirm_consultation_booked');
 eq('окно удержано, номера всё ещё нет → slot_held_ask_contacts (не unclear_slot_choice, список не повторяем)',
   step({ lead_status: 'slots_shown', phone: null, chosen_slot_id: 'ev2' }), 'slot_held_ask_contacts');
 eq('окно удержано, но клиент передумал и просит другие → slot_preference_clarify',
@@ -435,15 +432,15 @@ eq('chosen_slot_id после брони не считается удержан�
   getEffectivePickedSlotId(baseCard({ lead_status: 'tattoo_booked_waiting_payment', chosen_slot_id: 'ev1' }), sig()), null);
 eq('консультация в переписке: окно удержано, канала нет → slot_held_ask_contacts или бронь по профилю мастера',
   ['slot_held_ask_contacts', 'confirm_consultation_booked'].includes(
-    step({ lead_status: 'slots_shown', direct_tattoo_allowed: 'no', consultation_needed: 'yes', category: 'large', contact_channel: null, chosen_slot_id: 'ev1' })), true);
+    step({ lead_status: 'slots_shown', consultation_needed: 'yes', category: 'large', contact_channel: null, chosen_slot_id: 'ev1' })), true);
 {
-  const patch = getCardPatchForStep('show_tattoo_slots', baseCard({ chosen_slot_id: 'ev2' }), sig());
+  const patch = getCardPatchForStep('show_consultation_slots', baseCard({ chosen_slot_id: 'ev2' }), sig());
   eq('новый список слотов снимает старое удержание', patch.chosen_slot_id, null);
 }
 
 console.log('\n▶ getNextStep — консультация до конца сбора данных (решение Анны 15.11)');
 {
-  const early = { idea: null, size: null, placement: null, direct_tattoo_allowed: null, consultation_needed: null,
+  const early = { idea: null, size: null, placement: null, consultation_needed: null,
     price_quoted: null, price_shown: null, value_shown: null, wants_to_book: null, phone: null, client_name: null } as Partial<ClientCard>;
   eq('нет идеи, клиент сам просит консультацию → ask_phone (не ask_idea)',
     step(early, { client_wants_consultation: true }), 'ask_phone');
@@ -457,10 +454,8 @@ console.log('\n▶ getNextStep — консультация до конца сб
     step({ ...early, consultation_needed: 'yes' }, { client_asks_for_slots: true }), 'show_consultation_slots');
   eq('следующее сообщение (номер есть, имени нет) остаётся на маршруте → ask_name',
     step({ ...early, consultation_needed: 'yes', wants_to_book: 'yes', phone: '05011' }), 'ask_name');
-  eq('прямая тату (бот записывает сам) — ранняя консультация не включается',
-    step({ ...early, direct_tattoo_allowed: 'yes', idea: 'надпись' }, { client_wants_consultation: true }), 'ask_placement');
   eq('после цены — обычный путь, isEarlyConsultation=false',
-    isEarlyConsultation(baseCard({ consultation_needed: 'yes', direct_tattoo_allowed: 'no', price_shown: 'yes' }), sig({ client_wants_consultation: true })), false);
+    isEarlyConsultation(baseCard({ consultation_needed: 'yes', price_shown: 'yes' }), sig({ client_wants_consultation: true })), false);
   const patch = getCardPatchForStep('ask_phone', baseCard(early), sig({ client_wants_consultation: true }));
   eq('патч: маршрут консультации закреплён', patch.consultation_needed, 'yes');
   eq('патч: желание записаться закреплено', patch.wants_to_book, 'yes');
@@ -468,7 +463,7 @@ console.log('\n▶ getNextStep — консультация до конца сб
 
 console.log('\n▶ getNextStep — после ранней консультации: что и куда, затем ценность+цена (решение Анны 15.11)');
 {
-  const booked = { lead_status: 'consultation_booked', direct_tattoo_allowed: null, consultation_needed: 'yes',
+  const booked = { lead_status: 'consultation_booked', consultation_needed: 'yes',
     idea: null, placement: null, size: null, price_shown: null, value_shown: null, price_quoted: null } as Partial<ClientCard>;
   eq('консультация назначена, идеи нет → ask_idea', step(booked), 'ask_idea');
   eq('идея есть, места нет → ask_placement', step({ ...booked, idea: 'ворон' }), 'ask_placement');
@@ -486,9 +481,9 @@ console.log('\n▶ getNextStep — после ранней консультац�
 console.log('\n▶ getNextStep — slot_preference_clarify (ответ клиента про день/время идёт дальше, не зависает)');
 eq('любой ответ на уточнение (не номер слота) → slot_change_requested_waiting',
   step({ lead_status: 'slots_shown_clarifying', phone: '05011' }), 'slot_change_requested_waiting');
-eq('клиент передумал и назвал номер слота → confirm_slot_awaiting_payment, не waiting',
+eq('клиент передумал и назвал номер слота → confirm_consultation_booked, не waiting',
   step({ lead_status: 'slots_shown_clarifying', phone: '05011' }, { client_picked_slot_id: 'ev1' }),
-  'confirm_slot_awaiting_payment');
+  'confirm_consultation_booked');
 eq('клиент назвал номер уже занятого слота → slot_taken_pick_again',
   step({ lead_status: 'slots_shown_clarifying', phone: '05011' }, { client_picked_slot_id: 'ghost' }),
   'slot_taken_pick_again');
@@ -502,12 +497,6 @@ eq('клиент назвал номер уже занятого слота → 
 }
 
 console.log('\n▶ getNextStep — booked & payment & edge order');
-eq('скрин предоплаты → payment_screenshot_received',
-  step({ lead_status: 'tattoo_booked_waiting_payment', payment_status: 'waiting_prepayment', has_photo_this_message: true }),
-  'payment_screenshot_received');
-eq('повторный скрин (guard) → booked_followup_chat',
-  step({ lead_status: 'tattoo_booked_waiting_payment', payment_status: 'waiting_confirmation', has_photo_this_message: true }),
-  'booked_followup_chat');
 eq('фото без подписи ДО брони → handle_photo_no_caption',
   step({ lead_status: 'diagnosing', idea: null, has_photo_this_message: true, photo_has_caption: false }),
   'handle_photo_no_caption');
@@ -546,19 +535,22 @@ eq('счётчик отказов не превышает 2',
   getCardPatchForStep('handle_service_not_offered', baseCard({ spam_count: 2 }), sig({ service_fit: 'not_offered' })).spam_count, 2);
 eq('админ → admin_mode', step({}, { is_admin_sender: true }), 'admin_mode');
 eq('админ в режиме /client → обычная воронка (не admin_mode)',
-  step({ force_client_mode: 'yes', phone: '05011' }, { is_admin_sender: true }), 'show_tattoo_slots');
+  step({ force_client_mode: 'yes', phone: '05011' }, { is_admin_sender: true }), 'show_consultation_slots');
 
 // ================= PATCHES =================
 console.log('\n▶ getCardPatchForStep');
-const p1 = getCardPatchForStep('confirm_slot_awaiting_payment', baseCard(), sig());
-ok('confirm тату: lead_status', p1.lead_status === 'tattoo_booked_waiting_payment');
-ok('confirm тату: deposit waiting_prepayment', p1.payment_status === 'waiting_prepayment');
-ok('confirm тату: slot_options обнулён', p1.slot_options === null);
-const p2 = getCardPatchForStep('payment_screenshot_received', baseCard(), sig());
-ok('скрин: deposit waiting_confirmation', p2.payment_status === 'waiting_confirmation');
-ok('скрин: lead_status НЕ трогается', p2.lead_status === undefined);
-const p3 = getCardPatchForStep('show_tattoo_slots', baseCard(), sig());
+const p1 = getCardPatchForStep('confirm_consultation_booked', baseCard(), sig());
+ok('confirm консультации: lead_status', p1.lead_status === 'consultation_booked');
+ok('confirm консультации: slot_options обнулён', p1.slot_options === null);
+const p3 = getCardPatchForStep('show_consultation_slots', baseCard(), sig());
 ok('показ слотов: lead_status slots_shown', p3.lead_status === 'slots_shown');
+console.log('\n▶ legacy: старая бронь тату (ждёт предоплату) ведётся как запись');
+eq('старая бронь тату, текст → booked_followup_chat',
+  step({ lead_status: 'tattoo_booked_waiting_payment', slot_options: null }), 'booked_followup_chat');
+eq('старая бронь тату, фото (скрин оплаты) → пересылаем мастеру',
+  step({ lead_status: 'tattoo_booked_waiting_payment', slot_options: null, has_photo_this_message: true }), 'booked_photo_forwarded');
+eq('запись на консультацию, фото → пересылаем мастеру',
+  step({ lead_status: 'consultation_booked', slot_options: null, has_photo_this_message: true, price_shown: 'yes', value_shown: 'yes' }), 'booked_photo_forwarded');
 
 // ================= FORMATTERS =================
 console.log('\n▶ formatSchedule');
@@ -743,17 +735,6 @@ process.env.MASTER_PROFILE = 'platon';
 ok('профиль platon → 400', getDepositAmount() === '400');
 delete process.env.MASTER_PROFILE;
 
-console.log('\n▶ buildPaymentDetailsBlock');
-delete process.env.PAYMENT_BIT; delete process.env.PAYMENT_BANK;
-ok('нет env → null', buildPaymentDetailsBlock() === null);
-process.env.PAYMENT_BIT = '050-123-4567';
-process.env.PAYMENT_BANK = 'Hapoalim 12-345-678901';
-const block = buildPaymentDetailsBlock() ?? '';
-ok('блок: сумма 200₪', block.includes('200₪'));
-ok('блок: Bit', block.includes('050-123-4567'));
-ok('блок: банк', block.includes('Hapoalim 12-345-678901'));
-ok('блок: просьба скрина', block.toLowerCase().includes('скрин'));
-
 console.log('\n▶ 4 тега слотов — подбор / распознавание / маркеры');
 // tagsForRequest: боту клиенту можно предложить ТОЛЬКО ОКНО/ЧАТ —
 // [ТАТУ]/[ПРИЁМ] это Дневник-сессии мастера, никогда не оффер клиенту.
@@ -933,33 +914,15 @@ console.log('\n▶ computeDayBlockInfo — блокировки мастера �
 // Закрытие бота — это тоже "бронь бота" для обратного потока в Дневник (не ЗАНЯТО).
 ok('закрытие /закрой — isBotBooking true (без данных клиента, но от бота)', isBotBooking(`[ТАТУ] ${MASTER_CLOSED_MARKER}`));
 
-console.log('\n▶ shouldSendLatePaymentReminder — окно ≤N часов до слота, слот ещё не наступил');
-ok('за 36ч ровно (граница) → true', shouldSendLatePaymentReminder(36, 36));
-ok('за 35.9ч → true', shouldSendLatePaymentReminder(35.9, 36));
-ok('за 36.1ч → false (ещё рано)', !shouldSendLatePaymentReminder(36.1, 36));
-ok('за 0.1ч → true', shouldSendLatePaymentReminder(0.1, 36));
-ok('ровно 0 (слот наступает сейчас) → false', !shouldSendLatePaymentReminder(0, 36));
-ok('отрицательное (слот уже прошёл) → false', !shouldSendLatePaymentReminder(-1, 36));
-
-console.log('\n▶ shouldSendEarlyPaymentReminder — ≥N часов с брони, но ещё не в зоне позднего окна');
-ok('24ч с брони, слот далеко (100ч) → true', shouldSendEarlyPaymentReminder(24, 24, 100, 36));
-ok('23.9ч с брони → false (ещё рано)', !shouldSendEarlyPaymentReminder(23.9, 24, 100, 36));
-ok('24ч с брони, слот уже в зоне позднего окна (20ч) → false (не дублируем)', !shouldSendEarlyPaymentReminder(24, 24, 20, 36));
-ok('24ч с брони, слот ровно на границе позднего окна (36ч) → false', !shouldSendEarlyPaymentReminder(24, 24, 36, 36));
-ok('24ч с брони, слот чуть за границей (36.1ч) → true', shouldSendEarlyPaymentReminder(24, 24, 36.1, 36));
-ok('нет booked_slot_start_iso (hoursRemaining=null), 24ч с брони → true', shouldSendEarlyPaymentReminder(24, 24, null, 36));
-
 console.log('\n▶ shouldSendWarmLeadReminder — тёплый лид молчит ≥N часов после цены');
 ok('20ч ровно (граница) → true', shouldSendWarmLeadReminder(20, 20));
 ok('19.9ч → false (ещё рано)', !shouldSendWarmLeadReminder(19.9, 20));
 ok('50ч → true', shouldSendWarmLeadReminder(50, 20));
 
-console.log('\n▶ pickWaitingListSlotType — приоритет тату над консультацией, как в state machine');
-eq('direct_tattoo_allowed=yes → tattoo', pickWaitingListSlotType('yes', 'no'), 'tattoo');
-eq('consultation_needed=yes, тату нет → consultation', pickWaitingListSlotType('no', 'yes'), 'consultation');
-eq('оба yes (не должно случаться) → tattoo (приоритет)', pickWaitingListSlotType('yes', 'yes'), 'tattoo');
-eq('оба null/no → null (маршрут ещё не выбран)', pickWaitingListSlotType(null, null), null);
-eq('мусорные значения → null, не падает', pickWaitingListSlotType(undefined, 'maybe'), null);
+console.log('\n▶ pickWaitingListSlotType — только консультация');
+eq('consultation_needed=yes → consultation', pickWaitingListSlotType('yes'), 'consultation');
+eq('маршрут не выбран → null', pickWaitingListSlotType(null), null);
+eq('мусорные значения → null, не падает', pickWaitingListSlotType('maybe'), null);
 
 console.log('\n▶ pickVisionTelegramPhoto — средний размер для вижна, не самый большой');
 eq(

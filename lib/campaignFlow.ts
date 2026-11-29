@@ -132,8 +132,8 @@ export function routeCampaign(card: ClientCard, signals?: MessageSignals | null)
     // card.slot_options/chosen_slot_id are the SAME generic ClientCard
     // fields the normal tattoo/consultation funnel uses — reused here
     // rather than adding campaign-only duplicates, since a campaign card
-    // never runs that funnel (direct_tattoo_allowed/consultation_needed
-    // stay null) so these fields are otherwise idle on it.
+    // never runs that funnel (consultation_needed
+    // stays null) so these fields are otherwise idle on it.
     if (card.chosen_slot_id) {
       return { step: 'campaign_confirm_slot', pendingField: null, campaign };
     }
@@ -235,8 +235,8 @@ export function getCampaignCardPatch(
     case 'campaign_confirm_slot':
       // Booking already happened in pages/api/telegram.ts (bookSlot) by the
       // time this patch runs; here we just close out the campaign funnel
-      // and free slot_options the same way confirm_slot_awaiting_payment
-      // does for the normal tattoo flow.
+      // and free slot_options the same way confirm_consultation_booked
+      // does for the normal funnel.
       return { campaign_collected: collected, campaign_handoff_sent: 'yes' as YesNo, slot_options: null };
     default:
       // campaign_ask_field / campaign_followup_chat: nothing extra to

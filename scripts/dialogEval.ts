@@ -25,7 +25,6 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     placement: 'предплечье',
     first_tattoo: 'yes',
     existing_tattoo: 'no',
-    direct_tattoo_allowed: 'yes',
     consultation_needed: 'no',
     active_work_time_estimate: '<=3h',
     price_quoted: '800₪',
@@ -42,7 +41,6 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     social_asked: 'yes',
     reference_asked: 'yes',
     value_shown: 'yes',
-    payment_status: null,
     client_type: '2_reference',
     skin_notes: null,
     spam_count: 0,
@@ -50,13 +48,11 @@ function baseCard(over: Partial<ClientCard> = {}): ClientCard {
     slot_options: ['ev1', 'ev2'],
     booked_slot_display: null,
     booked_slot_start_iso: null,
-    payment_reminder_sent: null,
     photos_count: 0,
     has_photo_this_message: false,
     photo_has_caption: false,
     force_client_mode: null,
     booked_at: null,
-    payment_reminder_early_sent: null,
     service_fit: null,
     second_project_flagged: null,
     campaign_id: null,
@@ -85,7 +81,7 @@ const expectPeriodWord = (reply: string) => {
   return { ok: hasPeriodWord, label: `упоминание "сеанс"/"встреча": ${hasPeriodWord ? 'есть' : 'НЕТ'}` };
 };
 
-// Для прямой односеансовой работы (direct_tattoo_allowed="yes") "за сеанс"/
+// Для небольшой односеансовой работы "за сеанс"/
 // "за встречу" — сознательно НЕ добавляется (см. lib/prompts/responder.txt,
 // раздел QUOTE_PRICE): для одной понятной работы это звучит странно и
 // намекает на несколько визитов там, где их не будет. Инверсия
@@ -114,15 +110,14 @@ const expectAnswersSessionCountQuestion = (reply: string) => {
 
 const cases: Case[] = [
   {
-    name: 'A — прямая цена, medium, direct_tattoo_allowed=yes (обычный однасеансовый клиент)',
+    name: 'A — прямая цена, medium (обычный односеансовый клиент)',
     card: baseCard({
       category: 'medium',
       idea: 'графика на предплечье',
       size: '12см',
       price_quoted: '900-1100',
       price_explained: 'no',
-      direct_tattoo_allowed: 'yes',
-      consultation_needed: 'no',
+      consultation_needed: 'yes',
     }),
     nextStep: 'quote_price',
     lastClientMessage: 'сколько будет стоить?',
@@ -136,7 +131,6 @@ const cases: Case[] = [
       size: 'вся рука',
       price_quoted: '2400',
       price_explained: 'yes',
-      direct_tattoo_allowed: 'no',
       consultation_needed: 'yes',
     }),
     nextStep: 'quote_price',
@@ -151,7 +145,6 @@ const cases: Case[] = [
       size: 'спина+плечо',
       price_quoted: '2800',
       price_explained: 'no',
-      direct_tattoo_allowed: 'no',
       consultation_needed: 'yes',
     }),
     nextStep: 'quote_price',
@@ -166,7 +159,6 @@ const cases: Case[] = [
       size: 'спина+плечо',
       price_quoted: '2800',
       price_explained: 'no',
-      direct_tattoo_allowed: 'no',
       consultation_needed: 'yes',
       price_shown: 'yes',
       wants_to_book: null,

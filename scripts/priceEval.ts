@@ -124,7 +124,6 @@ async function main() {
       console.log(`  price_quoted:          ${result.price_quoted}`);
       console.log(`  price_explained:       ${result.price_explained}`);
       console.log(`  price_factors:         ${result.price_factors}`);
-      console.log(`  direct_tattoo_allowed: ${result.direct_tattoo_allowed}`);
       console.log(`  consultation_needed:   ${result.consultation_needed}`);
       console.log(`  ОЖИДАЕТСЯ:             ${c.expected}`);
     } catch (err) {
