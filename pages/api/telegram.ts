@@ -14,7 +14,7 @@ import type { ClientCard, MessageSignals, NextStep } from '../../lib/stateMachin
 import { runResponder } from '../../lib/responder';
 import { runAdmin } from '../../lib/admin';
 import { appendDialogTurn, consecutiveInkaSteps, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
-import { getAvailableSlots, bookSlot, formatSlotForDisplay, detectSlotLocale } from '../../lib/calendar';
+import { getAvailableSlots, bookSlot, formatSlotForDisplay, detectSlotLocale, filterSlotsByPreference, hasSlotPreference } from '../../lib/calendar';
 import type { BookingType, AvailableSlot } from '../../lib/calendar';
 import {
   sendTelegramMessage,
@@ -860,6 +860,63 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           liveCard = { ...mergedCard, slot_options: null };
           nextStep = getNextStep(liveCard, signals);
         }
+      }
+    }
+
+    // 5b. ПОДБОР ПОД ПОЖЕЛАНИЕ. Клиент в слот-флоу назвал дни/время ("чт/пт
+    // около 13-14", "3-4 декабря"). Раньше бот показывал ближайшие три окна
+    // независимо от пожелания и по кругу предлагал их снова. Теперь ищем
+    // окна под пожелание; нашлись — показываем их, нет — передаём мастеру
+    // именно это пожелание, а не повторяем неподходящий список.
+    const slotPreference = extracted.slot_preference ?? null;
+    const inSlotFlow =
+      mergedCard.lead_status === 'slots_shown' ||
+      mergedCard.lead_status === 'slots_shown_clarifying' ||
+      mergedCard.lead_status === 'waiting_slots' ||
+      mergedCard.lead_status === 'waiting_slots_pinged' ||
+      nextStep === 'show_tattoo_slots' ||
+      nextStep === 'show_consultation_slots';
+    const preferenceSteps: NextStep[] = [
+      'show_tattoo_slots',
+      'show_consultation_slots',
+      'unclear_slot_choice',
+      'slot_preference_clarify',
+      'slot_change_requested_waiting',
+      'no_more_slots_waiting',
+      'waiting_slots_followup_chat',
+    ];
+    if (
+      !mergedCard.campaign_id &&
+      routeChosen &&
+      inSlotFlow &&
+      !signals.client_picked_slot_id &&
+      hasSlotPreference(slotPreference) &&
+      preferenceSteps.includes(nextStep)
+    ) {
+      const prefType: BookingType = mergedCard.direct_tattoo_allowed === 'yes' ? 'tattoo' : 'consultation';
+      try {
+        const pool = await getAvailableSlots(prefType, 40, null);
+        const matched = filterSlotsByPreference(pool, slotPreference).slice(0, 3);
+        if (matched.length > 0) {
+          liveCard = { ...mergedCard, chosen_slot_id: null, slot_options: matched.map((sl) => sl.id) };
+          slotsDisplay = matched.map((sl) => formatSlotForDisplay(sl, slotLocale));
+          rawSlots = matched;
+          preservedDeclinedSlotIds = null;
+          nextStep = prefType === 'tattoo' ? 'show_tattoo_slots' : 'show_consultation_slots';
+          console.log('Slot preference matched', { count: matched.length, slotPreference });
+        } else if (nextStep === 'show_tattoo_slots' || nextStep === 'show_consultation_slots' || nextStep === 'unclear_slot_choice' || nextStep === 'slot_preference_clarify') {
+          // Под пожелание ничего нет: не показываем неподходящие окна снова,
+          // а передаём пожелание мастеру (лист ожидания). Отклонённые/
+          // показанные окна остаются в карточке как исключённые.
+          liveCard = { ...mergedCard, slot_options: mergedCard.slot_options };
+          slotsDisplay = null;
+          rawSlots = null;
+          preservedDeclinedSlotIds = mergedCard.slot_options;
+          nextStep = 'slot_change_requested_waiting';
+          console.log('Slot preference: no match, handing to master', { slotPreference });
+        }
+      } catch (prefErr) {
+        console.error('Slot preference lookup failed (keeping previous step):', prefErr);
       }
     }
 

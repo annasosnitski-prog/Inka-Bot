@@ -33,6 +33,7 @@ import {
   busyMarkerForTag,
   formatSlotForDisplay,
   detectSlotLocale,
+  filterSlotsByPreference,
   isBotBooking,
   computeDayBlockInfo,
   familyOfTag,
@@ -779,6 +780,19 @@ eq('локаль: по умолчанию ru', detectSlotLocale('1', null), 'ru'
 ok('слот на иврите без кириллицы', !/[а-яё]/i.test(formatSlotForDisplay(consSlot, 'he')));
 ok('слот на иврите с пометкой «בסטודיו»', formatSlotForDisplay(consSlot, 'he').includes('בסטודיו'));
 eq('слот по умолчанию русский (как раньше)', formatSlotForDisplay(consSlot).endsWith('(в студии)'), true);
+// Подбор окон под пожелание (реальный случай: чт/пт около 13-14, 3-4 декабря)
+const mk = (id: string, start: string): AvailableSlot => ({ id, summary: '[КОНС] к', start, end: start, tag: '[КОНС]' });
+const pool = [
+  mk('mon10', '2026-11-30T10:00:00+02:00'),
+  mk('thu13', '2026-12-03T13:00:00+02:00'),
+  mk('thu18', '2026-12-03T18:00:00+02:00'),
+  mk('fri14', '2026-12-04T14:00:00+02:00'),
+];
+eq('пожелание чт/пт 13-15', filterSlotsByPreference(pool, { weekdays: [4, 5], hour_from: 13, hour_to: 15 }).map((x) => x.id).join(','), 'thu13,fri14');
+eq('пожелание по датам 3-4 декабря', filterSlotsByPreference(pool, { dates: ['2026-12-03', '2026-12-04'] }).map((x) => x.id).join(','), 'thu13,thu18,fri14');
+eq('только часы', filterSlotsByPreference(pool, { hour_from: 9, hour_to: 11 }).map((x) => x.id).join(','), 'mon10');
+eq('пустое пожелание → ничего', filterSlotsByPreference(pool, {}).length, 0);
+eq('null → ничего', filterSlotsByPreference(pool, null).length, 0);
 // busyMarkerForTag: маркер занятости по тегу (сами тексты маркеров — вне
 // объёма переименования тегов, остаются как есть).
 eq('бронь [ТАТУ] → ОЖИДАЕТ ПРЕДОПЛАТЫ', busyMarkerForTag('[ТАТУ]', 'tattoo'), 'ОЖИДАЕТ ПРЕДОПЛАТЫ');

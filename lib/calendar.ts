@@ -1172,3 +1172,50 @@ export async function findEventsOnDate(date: string, family: SlotFamily): Promis
     .filter((e): e is typeof e & { parsedTag: SlotTag } => e.parsedTag !== null && wanted.includes(e.parsedTag))
     .map((e) => ({ id: e.id, summary: e.summary, start: e.start, end: e.end, tag: e.parsedTag }));
 }
+
+// ----------------------------------------------------------
+// ПОДБОР ОКОН ПОД ПОЖЕЛАНИЕ КЛИЕНТА ("чт/пт около 13-14", "3-4 декабря").
+// Чистая функция (без сети): фильтрует уже полученные свободные окна.
+// Дни: совпадение по дате ИЛИ по дню недели (если заданы оба). Часы: начало
+// окна в диапазоне [hour_from, hour_to]. Пустое пожелание → [].
+// ----------------------------------------------------------
+export interface SlotPreferenceFilter {
+  weekdays?: number[] | null;
+  dates?: string[] | null;
+  hour_from?: number | null;
+  hour_to?: number | null;
+}
+
+function jerusalemParts(iso: string): { date: string; weekday: number; hour: number } {
+  const d = new Date(iso);
+  const date = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+  const wd = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Asia/Jerusalem' });
+  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(wd);
+  const hour = Number(d.toLocaleTimeString('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Jerusalem' }).slice(0, 2));
+  return { date, weekday, hour };
+}
+
+export function hasSlotPreference(p: SlotPreferenceFilter | null | undefined): boolean {
+  if (!p) return false;
+  return (
+    (Array.isArray(p.weekdays) && p.weekdays.length > 0) ||
+    (Array.isArray(p.dates) && p.dates.length > 0) ||
+    typeof p.hour_from === 'number' ||
+    typeof p.hour_to === 'number'
+  );
+}
+
+export function filterSlotsByPreference(slots: AvailableSlot[], p: SlotPreferenceFilter | null | undefined): AvailableSlot[] {
+  if (!hasSlotPreference(p)) return [];
+  const weekdays = (p!.weekdays ?? []).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+  const dates = (p!.dates ?? []).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+  const from = typeof p!.hour_from === 'number' ? p!.hour_from : 0;
+  const to = typeof p!.hour_to === 'number' ? p!.hour_to : 23;
+  const hasDay = weekdays.length > 0 || dates.length > 0;
+  return slots.filter((slot) => {
+    if (!slot.start || !slot.start.includes('T')) return false;
+    const { date, weekday, hour } = jerusalemParts(slot.start);
+    if (hasDay && !dates.includes(date) && !weekdays.includes(weekday)) return false;
+    return hour >= from && hour <= to;
+  });
+}

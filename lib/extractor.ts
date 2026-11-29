@@ -51,6 +51,13 @@ function getExtractorPrompt(includeCampaign: boolean): string {
   return (cachedPromptWithoutCampaign ??= buildExtractorPrompt(undefined, false));
 }
 
+export interface SlotPreference {
+  weekdays?: number[] | null;
+  dates?: string[] | null;
+  hour_from?: number | null;
+  hour_to?: number | null;
+}
+
 export interface ExtractorOutput {
   intent: Intent;
   idea: string | null;
@@ -96,6 +103,10 @@ export interface ExtractorOutput {
   client_asks_for_slots?: boolean;
   // Client asks for / agrees to a consultation or in-person meeting, any time.
   client_wants_consultation?: boolean;
+  // Пожелание клиента по времени В ЭТОМ сообщении (или уточнение прежнего
+  // из recent_history): дни недели 0=вс..6=сб, конкретные даты YYYY-MM-DD,
+  // часы (Израиль). null — пожелания нет.
+  slot_preference?: SlotPreference | null;
 
   // v2 transient contract signals. They describe THIS message only.
   // Что модель ВИДИТ на референсе этого сообщения (без оценки пригодности).
@@ -197,6 +208,9 @@ export async function runExtractor(input: ExtractorInput): Promise<ExtractorOutp
       active_campaign: input.activeCampaign ?? null,
       last_campaign: input.lastCampaign ?? null,
       is_admin_sender: input.isAdminSender,
+      // Сегодняшняя дата по Израилю — чтобы «в четверг», «3-4 декабря»
+      // превращались в конкретные даты (slot_preference).
+      today_jerusalem: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }),
       recent_history: input.recentHistory,
       message: {
         text: input.messageText,
