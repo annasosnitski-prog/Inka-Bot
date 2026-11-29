@@ -389,6 +389,8 @@ eq('выбор устаревшего слота → slot_taken_pick_again',
   'slot_taken_pick_again');
 eq('непонятный ответ на слоты → unclear_slot_choice',
   step({ lead_status: 'slots_shown', phone: '05011' }), 'unclear_slot_choice');
+eq('второй раз подряд не выбрал номер → slot_preference_clarify (не просим номер по кругу)',
+  step({ lead_status: 'slots_shown', phone: '05011' }, { last_inka_step: 'unclear_slot_choice' }), 'slot_preference_clarify');
 eq('просит другие слоты → slot_preference_clarify (уточняем день/время, не сразу в лист ожидания)',
   step({ lead_status: 'slots_shown', phone: '05011' }, { client_wants_other_slots: true }),
   'slot_preference_clarify');

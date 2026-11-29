@@ -711,6 +711,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     let liveCard = mergedCard;
     let slotsDisplay: string[] | null = null;
     let rawSlots: AvailableSlot[] | null = null;
+    // Отклонённые окна клиента в листе ожидания: сохраняем их в карточке,
+    // даже если для выбора шага слоты на этом ходу пустые (см. ниже).
+    let preservedDeclinedSlotIds: string[] | null = null;
 
     const hasPhone = !!mergedCard.phone;
     const routeChosen =
@@ -776,6 +779,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           : null;
       try {
         const slots = await getAvailableSlots(slotType, 3, excludeIds);
+        // В листе ожидания slot_options — это уже отклонённые окна (их
+        // исключаем выше). Если новых нет, не затираем этот список пустым:
+        // иначе на следующем сообщении исключать нечего, и клиенту снова
+        // показываются те же отклонённые окна (реальный баг: клиент
+        // отказался от пн–ср, а бот по кругу присылал пн–ср).
+        if (isWaitingCycle && !campaignSelfBooksSlots && slots.length === 0) {
+          preservedDeclinedSlotIds = mergedCard.slot_options;
+        }
         liveCard = { ...mergedCard, slot_options: slots.map((s) => s.id) };
         slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl, slotLocale));
         rawSlots = slots;
@@ -785,6 +796,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       } catch (calErr) {
         console.error('Calendar lookup failed, falling back to no slots:', calErr);
         if (!alreadyConfirmed) {
+          if (isWaitingCycle && !campaignSelfBooksSlots) preservedDeclinedSlotIds = mergedCard.slot_options;
           liveCard = { ...mergedCard, slot_options: null };
           nextStep = getNextStep(liveCard, signals);
         }
@@ -879,7 +891,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // 7. Патч от state machine (статусы/спам-счётчик/сброс слота) —
     // считаем по финальному nextStep, не по первому черновому.
     const patch = getCardPatchForStep(nextStep, liveCard, signals);
-    const finalCard: ClientCard = { ...liveCard, ...patch };
+    let finalCard: ClientCard = { ...liveCard, ...patch };
+    if (
+      preservedDeclinedSlotIds &&
+      (finalCard.lead_status === 'waiting_slots' || finalCard.lead_status === 'waiting_slots_pinged')
+    ) {
+      finalCard = { ...finalCard, slot_options: preservedDeclinedSlotIds };
+    }
 
     // 8. Сохранить в Airtable. Сбой сохранения не должен лишать клиента
     // ответа на текущий ход.
