@@ -67,29 +67,49 @@ const BOOKING_STEPS = new Set<string>(['confirm_slot_awaiting_payment', 'confirm
 
 // Сообщения клиенту при недоставке пинга мастеру: язык по последнему
 // сообщению клиента (иврит / кириллица / иначе английский).
-type NoticeKind = 'handoff' | 'screenshot' | 'booking' | 'photo';
+type NoticeKind = 'handoff' | 'screenshot' | 'booking' | 'photo' | 'voice' | 'unsupported' | 'error';
 const NOTICES: Record<'ru' | 'he' | 'en', Record<NoticeKind, string>> = {
   ru: {
     handoff: 'Не получилось передать это мастеру прямо сейчас. Напиши мне ещё раз чуть позже, и я попробую снова.',
     screenshot: 'Не получилось передать скрин мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
     booking: 'Запись закреплена, но я не уверена, что мастер уже получил уведомление. Он увидит её в календаре.',
     photo: 'Не получилось передать это фото мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
+    voice: 'Я пока не умею слушать голосовые — напиши текстом.',
+    unsupported: 'я пока понимаю только текст и фото 🙂 опиши, пожалуйста, идею словами или пришли референс картинкой.',
+    error: 'что-то пошло не так на моей стороне 🙏 напиши, пожалуйста, чуть позже — я уже разбираюсь.',
   },
   he: {
     handoff: 'לא הצלחתי להעביר את זה למאסטר ברגע זה. כתבו לי שוב קצת מאוחר יותר ואנסה שוב.',
     screenshot: 'לא הצלחתי להעביר את הצילום למאסטר ברגע זה. שלחו אותו שוב קצת מאוחר יותר, בבקשה.',
-    booking: 'ההזמנה נשמרה, אבל אני לא בטוחה שהמאסטר כבר קיבל הודעה. הוא יראה אותה ביומן.',
+    booking: 'ההזמנה נשמרה, אבל אני לא בטוחה שהמאסטר כבר קיבל הודעה. ההזמנה כבר ביומן.',
     photo: 'לא הצלחתי להעביר את התמונה למאסטר ברגע זה. שלחו אותה שוב קצת מאוחר יותר, בבקשה.',
+    voice: 'אני עדיין לא יודעת להקשיב להודעות קוליות, אפשר לכתוב בטקסט? 🙏',
+    unsupported: 'כרגע אני מבינה רק טקסט ותמונות 🙂 אפשר לתאר את הרעיון במילים או לשלוח רפרנס בתמונה.',
+    error: 'משהו השתבש אצלי 🙏 אפשר לכתוב שוב עוד כמה דקות? אני כבר בודקת.',
   },
   en: {
     handoff: "I couldn't pass this to the master right now. Please write me again a bit later and I'll try again.",
     screenshot: "I couldn't pass the screenshot to the master right now. Please send it again a bit later.",
     booking: "Your booking is saved, but I'm not sure the master has been notified yet. They will see it in the calendar.",
     photo: "I couldn't pass this photo to the master right now. Please send it again a bit later.",
+    voice: "I can't listen to voice messages yet, please write it as text.",
+    unsupported: 'For now I understand only text and photos 🙂 please describe the idea in words or send a reference picture.',
+    error: 'Something went wrong on my side 🙏 please write again in a few minutes, I am already on it.',
   },
 };
-function failureNotice(kind: NoticeKind, clientText: string): string {
-  const lang = /[֐-׿]/.test(clientText) ? 'he' : /[а-яё]/i.test(clientText) ? 'ru' : 'en';
+// Текста нет (голосовое, стикер) или он без букв — язык по language_code
+// Telegram, иначе русский. Раньше клиент на иврите на голосовое получал
+// ответ по-русски.
+function failureNotice(kind: NoticeKind, clientText: string | null, telegramLanguageCode?: string | null): string {
+  const t = clientText ?? '';
+  let lang: 'ru' | 'he' | 'en';
+  if (/[\u0590-\u05FF]/.test(t)) lang = 'he';
+  else if (/[а-яё]/i.test(t)) lang = 'ru';
+  else if (/[a-z]/i.test(t)) lang = 'en';
+  else {
+    const code = (telegramLanguageCode ?? '').toLowerCase();
+    lang = code.startsWith('he') || code === 'iw' ? 'he' : code.startsWith('en') ? 'en' : 'ru';
+  }
   return NOTICES[lang][kind];
 }
 
@@ -128,7 +148,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   if (message.voice) {
     if (chatId) {
-      await sendTelegramMessage(chatId, 'Я пока не умею слушать голосовые — напиши текстом.');
+      await sendTelegramMessage(chatId, failureNotice('voice', null, message.from?.language_code ?? null));
     }
     return res.status(200).json({ ok: true });
   }
@@ -147,6 +167,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const photoFileId = hasPhoto ? pickVisionTelegramPhoto(message.photo)?.file_id ?? null : null;
   const photoCaption: string | null = message.caption ?? null;
   let messageText: string | null = message.text ?? message.caption ?? null;
+  // Клиент поделился контактом кнопкой Telegram (часто так оставляют номер).
+  // Раньше это считалось «неподдерживаемым типом» и номер терялся.
+  if (!messageText && message.contact?.phone_number) {
+    const contactName = [message.contact.first_name, message.contact.last_name].filter(Boolean).join(' ');
+    messageText = `${message.contact.phone_number}${contactName ? ` ${contactName}` : ''}`;
+  }
 
   // DEEP LINK КАМПАНИЙ. Telegram доставляет "/start <payload>" как обычное
   // текстовое сообщение при переходе по ссылке t.me/bot?start=<payload>.
@@ -220,10 +246,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   // отвечал бы "я понимаю только текст и фото" вместо запуска воронки.
   if (!messageText && !hasPhoto && !isAdminSender && !isStartCommand) {
     if (chatId) {
-      await sendTelegramMessage(
-        chatId,
-        'я пока понимаю только текст и фото 🙂 опиши, пожалуйста, идею словами или пришли референс картинкой.'
-      );
+      await sendTelegramMessage(chatId, failureNotice('unsupported', null, telegramLanguageCode));
     }
     return res.status(200).json({ ok: true });
   }
@@ -1096,25 +1119,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (mainNote) {
       const delivered = await deliverToMaster(mainNote, nextStep === 'payment_screenshot_received');
       if (!delivered && GATED_HANDOFF_STEPS.has(nextStep)) {
-        finalReply = failureNotice(nextStep === 'payment_screenshot_received' ? 'screenshot' : 'handoff', lastMessageForRecord);
+        finalReply = failureNotice(nextStep === 'payment_screenshot_received' ? 'screenshot' : 'handoff', lastMessageForRecord, telegramLanguageCode);
         loggedStep = 'master_handoff_failed';
       } else if (!delivered && BOOKING_STEPS.has(nextStep)) {
-        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord)}`.trim();
+        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord, telegramLanguageCode)}`.trim();
       }
     }
     for (const note of extraNotes) {
       const delivered = await deliverToMaster(note);
       if (!delivered && BOOKING_STEPS.has(nextStep) && !mainNote) {
-        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord)}`.trim();
+        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord, telegramLanguageCode)}`.trim();
       }
     }
 
     // 10. Отправить ответ, если он не пустой.
     if (campaignPhotoForwardFailed) {
-      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord)}`.trim();
+      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord, telegramLanguageCode)}`.trim();
     }
     if (referencePhotoForwardFailed) {
-      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord)}`.trim();
+      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord, telegramLanguageCode)}`.trim();
     }
     let replyDelivered = false;
     if (chatId && finalReply) {
@@ -1142,10 +1165,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // жалобе клиента или логам Vercel постфактум.
     if (chatId && !clientReplySent) {
       try {
-        await sendTelegramMessage(
-          chatId,
-          'что-то пошло не так на моей стороне 🙏 напиши, пожалуйста, чуть позже — я уже разбираюсь.'
-        );
+        await sendTelegramMessage(chatId, failureNotice('error', message.text ?? message.caption ?? null, message.from?.language_code ?? null));
       } catch (fallbackErr) {
         console.error('Fallback client message failed:', fallbackErr);
       }
