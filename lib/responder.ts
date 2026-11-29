@@ -6,6 +6,7 @@
 // ============================================================
 
 import fs from 'fs';
+import { fullModel, miniModel } from './models';
 import path from 'path';
 import type { ClientCard, NextStep } from './stateMachine';
 import { callOpenAIChat } from './openai';
@@ -80,6 +81,8 @@ export interface ResponderInput {
   // a photo with no caption). See lib/prompts/responder.txt, ЯЗЫК:
   // last_client_message still wins whenever it's present.
   telegramLanguageCode?: string | null;
+  // Сколько последних ответов Инки подряд уже были этим же шагом.
+  stepRepeatCount?: number;
 }
 
 // Шаги, где точность стоит дороже экономии, остаются на полноразмерной
@@ -134,10 +137,20 @@ const PRECISION_CRITICAL_STEPS: ReadonlySet<NextStep> = new Set<NextStep>([
   'ask_contact_channel',
   // Same risk as ask_phone: client may ask something in the same message.
   'slot_held_ask_contacts',
+  // 5) Шаги со слотами (решение Anna, 2026-11-29). На mini клиент на иврите
+  //    получил список окон по-русски, бот спорил «это не русский», повторял
+  //    отклонённые окна и писал «закрепим» без записи — клиент ушёл.
+  'show_tattoo_slots',
+  'show_consultation_slots',
+  'slot_taken_pick_again',
+  'unclear_slot_choice',
+  'slot_preference_clarify',
+  'slot_change_requested_waiting',
+  'no_more_slots_waiting',
 ]);
 
 function pickResponderModel(step: NextStep): string {
-  return PRECISION_CRITICAL_STEPS.has(step) ? 'gpt-5.4' : 'gpt-5.4-mini';
+  return PRECISION_CRITICAL_STEPS.has(step) ? fullModel() : miniModel();
 }
 
 export async function runResponder(input: ResponderInput): Promise<string> {
@@ -158,6 +171,7 @@ export async function runResponder(input: ResponderInput): Promise<string> {
       campaign_pending_field: input.campaignPendingField ?? null,
       last_campaign: input.lastCampaign ?? null,
       telegram_language_code: input.telegramLanguageCode ?? null,
+      step_repeat_count: input.stepRepeatCount ?? 0,
     },
     null,
     2

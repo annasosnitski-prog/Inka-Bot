@@ -651,6 +651,10 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
       }
       return 'no_more_slots_waiting';
     }
+    // Уже переспросили номер на прошлом ходу, а клиент снова не выбрал —
+    // значит, он не выбирает из списка (пишет другие дни/время, "ни один не
+    // подходит"). Не просим номер по кругу, а спрашиваем, что подошло бы.
+    if (signals.last_inka_step === 'unclear_slot_choice') return 'slot_preference_clarify';
     return 'unclear_slot_choice';
   }
 

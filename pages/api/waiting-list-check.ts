@@ -155,7 +155,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const slots = pickFresh(poolByType[slotType], alreadyDeclined);
       if (slots.length === 0) continue;
 
-      const slotsDisplay = slots.map(formatSlotForDisplay);
+      const slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl));
       const text = buildSlotsMessage(slotType, slotsDisplay);
 
       try {
@@ -193,7 +193,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const slots = pickFresh(campaignPool, alreadyDeclined);
       if (slots.length === 0) continue;
 
-      const slotsDisplay = slots.map(formatSlotForDisplay);
+      const slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl));
       const text = buildSlotsMessage('campaign', slotsDisplay);
 
       try {
