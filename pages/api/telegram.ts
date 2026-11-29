@@ -596,7 +596,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       last_inka_step: lastInkaStep(parseDialogHistory(existing)),
       client_asks_for_slots:
         extracted.client_asks_for_slots === true ||
-        /когда\s+(можно\s+)?(прийти|придти|записаться)|какие\s+(есть\s+)?(даты|окна|дни|свободные)|когда\s+(у\s+(него|не[её]|мастера)\s+)?(есть\s+)?(свободн|окн)|покажи(те)?\s+(окна|даты|время|свободн)/i.test(messageText ?? ''),
+        /когда\s+(можно\s+)?(прийти|придти|записаться)|какие\s+(есть\s+)?(даты|окна|дни|свободные)|когда\s+(у\s+(него|не[её]|мастера)\s+)?(есть\s+)?(свободн|окн)|покажи(те)?\s+(окна|даты|время|свободн)/i.test(messageText ?? '') ||
+        /מתי\s+(אפשר|אפשרי|יש|פנוי)|מה\s+(יש\s+)?פנוי|איזה\s+(ימים|תאריכים|שעות|זמנים)\s+(יש|פנוי)|יש\s+(תור|תורים|מקום|זמן|חלון|חלונות)\s+(פנוי|ב|השבוע|לשבוע)|when\s+(can\s+i\s+come|are\s+you\s+free)|(free|available)\s+(slots|dates|times)/i.test(messageText ?? ''),
       undecided_replies_ago: inkaRepliesSinceStep(parseDialogHistory(existing), 'undecided_followup_chat'),
     };
 
