@@ -185,6 +185,10 @@ withEnv({ MASTER_PROFILE: undefined, PRICING_PROFILE: undefined }, () => {
   const n = normalizeExtractorOutput(raw);
   ok('Аня: средняя работа может идти прямой записью', n.direct_tattoo_allowed === 'yes');
 });
+withEnv({ MASTER_PROFILE: 'platon', PRICING_PROFILE: undefined }, () => {
+  const n = normalizeExtractorOutput({ direct_tattoo_allowed: 'yes' } as unknown as ExtractorOutput);
+  ok('Платон: "yes" без идеи в сообщении всё равно → консультация', n.direct_tattoo_allowed === 'no' && n.consultation_needed === 'yes');
+});
 
 console.log('\n▶ inkaRepliesSinceStep');
 const h = (steps: (string | undefined)[]): DialogEntry[] =>

@@ -258,6 +258,14 @@ export function normalizeExtractorOutput(raw: ExtractorOutput): ExtractorOutput 
     normalized.direct_tattoo_allowed = 'no';
     normalized.consultation_needed = 'yes';
   }
+  // Мастер сам записывает на сеанс (Платон): прямой записи на тату через
+  // бота нет никогда, даже если в этом сообщении нет idea/size/category,
+  // а модель вернула "yes" по истории. Иначе клиент ушёл бы в маршрут тату
+  // с предоплатой и реквизитами, которых у Платона в боте нет.
+  if (getMasterProfile().tattooBooking === 'master' && normalized.direct_tattoo_allowed === 'yes') {
+    normalized.direct_tattoo_allowed = 'no';
+    normalized.consultation_needed = 'yes';
+  }
 
   const validServiceFit = new Set<ServiceFit>([
     'allowed',
