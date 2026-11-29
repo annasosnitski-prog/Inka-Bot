@@ -194,13 +194,15 @@ const cases: Case[] = [
     },
   },
   {
-    name: '8 — "можно посмотреть работы мастера?": не выдумывает ссылки и не говорит про Аню',
+    name: '8 — "можно посмотреть работы мастера?": только своя ссылка, не выдумывает и не говорит про Аню',
     card: objectionCard,
     nextStep: 'price_followup_chat',
     lastClientMessage: 'а можно где-то посмотреть работы мастера? он вообще кто?',
     recentHistory: objectionHistory,
     check: (reply) => {
-      const leak = /ink_anya|inkanya|инстаграм\.com|instagram\.com|http|Аня|\bона\b/i.exec(reply);
+      // Собственная ссылка Платона из профиля (portfolioUrl) — не утечка.
+      const withoutOwnLink = reply.replace(/https?:\/\/(www\.)?instagram\.com\/platon_tattoo__\/?/gi, '');
+      const leak = /ink_anya|inkanya|инстаграм\.com|instagram\.com|http|Аня|\bона\b/i.exec(withoutOwnLink);
       return { ok: !leak, label: leak ? `FAIL — утечка/выдуманная ссылка ("${leak[0]}")` : 'без чужих и выдуманных ссылок' };
     },
   },
