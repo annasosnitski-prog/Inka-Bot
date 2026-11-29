@@ -974,6 +974,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
     } catch (saveErr) {
       console.error('Airtable save failed (non-fatal — client still gets a reply for this turn):', saveErr);
+      // Карточка не сохранилась: на следующем сообщении бот не вспомнит
+      // телефон/выбор клиента. Раньше об этом знал только лог Vercel.
+      try {
+        await sendTelegramMessage(
+          MASTER_TELEGRAM_ID,
+          `⚠️ Не сохранилась карточка клиента (telegram_id=${telegramId}, шаг ${nextStep}): ${sanitizeErrorForMaster(saveErr)}. Последнее сообщение: "${lastMessageForRecord}"`
+        );
+      } catch (alertErr) {
+        console.error('Save-failure alert to master failed:', alertErr);
+      }
     }
 
     // 9. RESPONDER — написать живой ответ клиенту.
