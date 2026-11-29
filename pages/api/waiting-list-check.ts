@@ -30,7 +30,7 @@
 // Идемпотентно по построению для обычной воронки: как только клиенту
 // показаны слоты, lead_status переходит в "slots_shown" — тот же самый
 // переход, что происходит в обычном (реактивном) потоке telegram.ts на
-// шаге show_tattoo_slots/show_consultation_slots. Клиент выпадает из
+// шаге show_consultation_slots. Клиент выпадает из
 // выборки findClientsWaitingForSlots сам по себе, без отдельного гварда.
 // Для кампейн-клиентов та же роль у очистки slot_options (см.
 // findCampaignClientsWaitingForSlots в lib/airtable.ts).
@@ -114,11 +114,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       return res.status(200).json({ ok: true, checked: 0, notified: 0 });
     }
 
-    const [tattooPool, consultationPool, campaignPool] = await Promise.all([
-      getAvailableSlots('tattoo', POOL_SIZE).catch((err) => {
-        console.error('waiting-list-check: tattoo slots lookup failed:', err);
-        return [] as AvailableSlot[];
-      }),
+    const [consultationPool, campaignPool] = await Promise.all([
       getAvailableSlots('consultation', POOL_SIZE).catch((err) => {
         console.error('waiting-list-check: consultation slots lookup failed:', err);
         return [] as AvailableSlot[];
@@ -130,8 +126,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             return [] as AvailableSlot[];
           }),
     ]);
-    const poolByType: Record<SlotType, AvailableSlot[]> = {
-      tattoo: tattooPool,
+    const poolByType: Record<'consultation', AvailableSlot[]> = {
       consultation: consultationPool,
     };
 
@@ -148,7 +143,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       const telegramId: number | undefined = f.telegram_id;
       if (!telegramId) continue;
 
-      const slotType = pickWaitingListSlotType(f.direct_tattoo_allowed, f.consultation_needed);
+      const slotType = pickWaitingListSlotType(f.consultation_needed);
       if (!slotType) continue;
 
       const alreadyDeclined = parseIdList(f.slot_options);

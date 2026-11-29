@@ -37,16 +37,11 @@ export function shouldSendWarmLeadReminder(hoursSilent: number, windowHours: num
   return hoursSilent >= windowHours;
 }
 
-export type WaitingListSlotType = 'tattoo' | 'consultation' | null;
+export type WaitingListSlotType = 'consultation' | null;
 
-// Какой тип слота нужен клиенту в листе ожидания — прямой приоритет
-// тату над консультацией, как и везде в state machine (см.
-// lib/stateMachine.ts, п. 11a/11b).
-export function pickWaitingListSlotType(
-  directTattooAllowed: unknown,
-  consultationNeeded: unknown
-): WaitingListSlotType {
-  if (directTattooAllowed === 'yes') return 'tattoo';
-  if (consultationNeeded === 'yes') return 'consultation';
-  return null;
+// Какой тип слота нужен клиенту в листе ожидания. Бот записывает только на
+// консультацию (единая схема для всех мастеров, 2026-11-29), поэтому
+// единственный вариант — консультация, если маршрут уже выбран.
+export function pickWaitingListSlotType(consultationNeeded: unknown): WaitingListSlotType {
+  return consultationNeeded === 'yes' ? 'consultation' : null;
 }

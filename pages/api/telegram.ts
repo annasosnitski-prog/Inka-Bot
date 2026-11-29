@@ -24,7 +24,7 @@ import {
   forwardTelegramMessage,
   pickVisionTelegramPhoto,
 } from '../../lib/telegramApi';
-import { getDepositAmount, getMasterProfile } from '../../lib/masters';
+import { getMasterProfile } from '../../lib/masters';
 import { getCampaign } from '../../lib/campaigns';
 import {
   routeCampaign,
@@ -58,7 +58,7 @@ const GATED_HANDOFF_STEPS = new Set<string>([
   'reschedule_requested_ping_master',
   'campaign_handoff',
   'campaign_slots_declined_waiting',
-  'payment_screenshot_received',
+  'booked_photo_forwarded',
   'new_project_after_booking',
   'slot_change_requested_waiting',
   'no_more_slots_waiting',
@@ -68,10 +68,10 @@ const LOOP_GUARD_STEPS = new Set<string>([
   'ask_idea', 'ask_placement', 'ask_size', 'ask_existing_tattoo_or_skin',
   'ask_phone', 'ask_name', 'ask_contact_channel', 'slot_held_ask_contacts',
   'ask_wants_to_book', 'clarify_booking_intent', 'clarify_service_fit',
-  'show_tattoo_slots', 'show_consultation_slots', 'unclear_slot_choice',
+  'show_consultation_slots', 'unclear_slot_choice',
   'slot_taken_pick_again', 'slot_preference_clarify', 'no_more_slots_waiting',
 ]);
-const BOOKING_STEPS = new Set<string>(['confirm_slot_awaiting_payment', 'confirm_consultation_booked', 'campaign_confirm_slot']);
+const BOOKING_STEPS = new Set<string>(['confirm_consultation_booked', 'campaign_confirm_slot']);
 
 // Сообщения клиенту при недоставке пинга мастеру: язык по последнему
 // сообщению клиента (иврит / кириллица / иначе английский).
@@ -79,7 +79,7 @@ type NoticeKind = 'handoff' | 'screenshot' | 'booking' | 'photo' | 'voice' | 'un
 const NOTICES: Record<'ru' | 'he' | 'en', Record<NoticeKind, string>> = {
   ru: {
     handoff: 'Не получилось передать это мастеру прямо сейчас. Напиши мне ещё раз чуть позже, и я попробую снова.',
-    screenshot: 'Не получилось передать скрин мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
+    screenshot: 'Не получилось передать фото мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
     booking: 'Запись закреплена, но я не уверена, что мастер уже получил уведомление. Он увидит её в календаре.',
     photo: 'Не получилось передать это фото мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
     voice: 'Я пока не умею слушать голосовые — напиши текстом.',
@@ -88,7 +88,7 @@ const NOTICES: Record<'ru' | 'he' | 'en', Record<NoticeKind, string>> = {
   },
   he: {
     handoff: 'לא הצלחתי להעביר את זה למאסטר ברגע זה. כתבו לי שוב קצת מאוחר יותר ואנסה שוב.',
-    screenshot: 'לא הצלחתי להעביר את הצילום למאסטר ברגע זה. שלחו אותו שוב קצת מאוחר יותר, בבקשה.',
+    screenshot: 'לא הצלחתי להעביר את התמונה למאסטר ברגע זה. שלחו אותו שוב קצת מאוחר יותר, בבקשה.',
     booking: 'ההזמנה נשמרה, אבל אני לא בטוחה שהמאסטר כבר קיבל הודעה. ההזמנה כבר ביומן.',
     photo: 'לא הצלחתי להעביר את התמונה למאסטר ברגע זה. שלחו אותה שוב קצת מאוחר יותר, בבקשה.',
     voice: 'אני עדיין לא יודעת להקשיב להודעות קוליות, אפשר לכתוב בטקסט? 🙏',
@@ -97,7 +97,7 @@ const NOTICES: Record<'ru' | 'he' | 'en', Record<NoticeKind, string>> = {
   },
   en: {
     handoff: "I couldn't pass this to the master right now. Please write me again a bit later and I'll try again.",
-    screenshot: "I couldn't pass the screenshot to the master right now. Please send it again a bit later.",
+    screenshot: "I couldn't pass the photo to the master right now. Please send it again a bit later.",
     booking: "Your booking is saved, but I'm not sure the master has been notified yet. They will see it in the calendar.",
     photo: "I couldn't pass this photo to the master right now. Please send it again a bit later.",
     voice: "I can't listen to voice messages yet, please write it as text.",
@@ -294,11 +294,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     let existing: ClientRecord | null = primaryRecord;
     let currentCard = recordToClientCard(telegramId, existing?.fields ?? {});
-    // Мастер сам записывает на сеанс (Платон): старая карточка с прямой
-    // записью на тату не должна увести клиента в маршрут с предоплатой.
-    if (getMasterProfile().tattooBooking === 'master' && currentCard.direct_tattoo_allowed === 'yes') {
-      currentCard = { ...currentCard, direct_tattoo_allowed: 'no', consultation_needed: 'yes' };
-    }
 
     // 1c. АКТИВАЦИЯ/ПЕРЕКЛЮЧЕНИЕ КАМПАНИИ. Распознанный выше валидный
     // /start <campaign_id> всегда полностью заменяет campaign-состояние
@@ -781,16 +776,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     let preservedDeclinedSlotIds: string[] | null = null;
 
     const hasPhone = !!mergedCard.phone;
-    const routeChosen =
-      mergedCard.direct_tattoo_allowed === 'yes' || mergedCard.consultation_needed === 'yes';
+    const routeChosen = mergedCard.consultation_needed === 'yes';
     const slotLookupSteps: NextStep[] = [
-      'show_tattoo_slots',
       'show_consultation_slots',
       'no_more_slots_waiting',
       'waiting_slots_followup_chat',
       'slot_taken_pick_again',
       'unclear_slot_choice',
-      'confirm_slot_awaiting_payment',
       'confirm_consultation_booked',
       // Кампейн-эквиваленты (см. lib/campaignFlow.ts, booking_mode:
       // self_book_slot) — отдельный тег [КАМПЕЙН], тот же механизм.
@@ -816,16 +808,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // реально показывали клиенту, не пересчитываем подтверждение по свежему
     // top-N: настоящую проверку занятости делает bookSlot() по event id.
     const alreadyConfirmed =
-      nextStep === 'confirm_slot_awaiting_payment' ||
       nextStep === 'confirm_consultation_booked' ||
       nextStep === 'campaign_confirm_slot';
 
     if (needsFreshSlots) {
-      const slotType: BookingType = campaignSelfBooksSlots
-        ? 'campaign'
-        : mergedCard.direct_tattoo_allowed === 'yes'
-          ? 'tattoo'
-          : 'consultation';
+      const slotType: BookingType = campaignSelfBooksSlots ? 'campaign' : 'consultation';
       // Don't re-offer slots this exact client already declined. Regular
       // funnel: slot_options survives a decline unchanged (see
       // getCardPatchForStep 'slot_change_requested_waiting'/'no_more_slots_waiting')
@@ -879,10 +866,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       mergedCard.lead_status === 'slots_shown_clarifying' ||
       mergedCard.lead_status === 'waiting_slots' ||
       mergedCard.lead_status === 'waiting_slots_pinged' ||
-      nextStep === 'show_tattoo_slots' ||
       nextStep === 'show_consultation_slots';
     const preferenceSteps: NextStep[] = [
-      'show_tattoo_slots',
       'show_consultation_slots',
       'unclear_slot_choice',
       'slot_preference_clarify',
@@ -898,7 +883,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       hasSlotPreference(slotPreference) &&
       preferenceSteps.includes(nextStep)
     ) {
-      const prefType: BookingType = mergedCard.direct_tattoo_allowed === 'yes' ? 'tattoo' : 'consultation';
+      const prefType: BookingType = 'consultation';
       try {
         const pool = await getAvailableSlots(prefType, 40, null);
         const matched = filterSlotsByPreference(pool, slotPreference).slice(0, 3);
@@ -907,9 +892,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           slotsDisplay = matched.map((sl) => formatSlotForDisplay(sl, slotLocale));
           rawSlots = matched;
           preservedDeclinedSlotIds = null;
-          nextStep = prefType === 'tattoo' ? 'show_tattoo_slots' : 'show_consultation_slots';
+          nextStep = 'show_consultation_slots';
           console.log('Slot preference matched', { count: matched.length, slotPreference });
-        } else if (nextStep === 'show_tattoo_slots' || nextStep === 'show_consultation_slots' || nextStep === 'unclear_slot_choice' || nextStep === 'slot_preference_clarify') {
+        } else if (nextStep === 'show_consultation_slots' || nextStep === 'unclear_slot_choice' || nextStep === 'slot_preference_clarify') {
           // Под пожелание ничего нет: не показываем неподходящие окна снова,
           // а передаём пожелание мастеру (лист ожидания). Отклонённые/
           // показанные окна остаются в карточке как исключённые.
@@ -936,21 +921,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       ? signals.client_picked_slot_id
       : getEffectivePickedSlotId(mergedCard, signals);
     if (
-      (nextStep === 'confirm_slot_awaiting_payment' ||
-        nextStep === 'confirm_consultation_booked' ||
-        nextStep === 'campaign_confirm_slot') &&
+      (nextStep === 'confirm_consultation_booked' || nextStep === 'campaign_confirm_slot') &&
       bookingSlotId
     ) {
-      const slotType: BookingType =
-        nextStep === 'confirm_slot_awaiting_payment'
-          ? 'tattoo'
-          : nextStep === 'campaign_confirm_slot'
-            ? 'campaign'
-            : 'consultation';
+      const slotType: BookingType = nextStep === 'campaign_confirm_slot' ? 'campaign' : 'consultation';
       // Удержанное окно могло выпасть из свежего top-3 (появилось более
       // раннее) — ищем его в расширенном списке ДО брони (после брони оно
       // уже занято и в выдачу не попадёт), чтобы не потерять дату для
-      // подтверждения и напоминаний об оплате.
+      // подтверждения.
       if (slotType !== 'campaign' && !(liveCard.slot_options ?? []).includes(bookingSlotId)) {
         try {
           const wider = await getAvailableSlots(slotType, 20);
@@ -984,28 +962,18 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       } else {
         const pickedIndex = liveCard.slot_options?.indexOf(bookingSlotId) ?? -1;
         const pickedDisplay = pickedIndex >= 0 ? slotsDisplay?.[pickedIndex] ?? null : null;
-        const isTattooBooking = nextStep === 'confirm_slot_awaiting_payment';
         const isCampaignBooking = nextStep === 'campaign_confirm_slot';
-        const isConsultationBooking = nextStep === 'confirm_consultation_booked';
         const pickedStartIso =
-          (isTattooBooking || isCampaignBooking) && pickedIndex >= 0
-            ? rawSlots?.[pickedIndex]?.start ?? null
-            : null;
+          isCampaignBooking && pickedIndex >= 0 ? rawSlots?.[pickedIndex]?.start ?? null : null;
         liveCard = {
           ...liveCard,
           chosen_slot_id: bookingSlotId,
           booked_slot_display: pickedDisplay,
           booked_slot_start_iso: pickedStartIso,
-          payment_reminder_sent: null,
-          // Любая реальная бронь (тату/кампания/консультация) помечается
+          // Любая реальная бронь (консультация/кампания) помечается
           // booked_at — источник для ежедневной сводки о новых записях
-          // (findRecentBookings/buildNewBookingsDigest), не только для
-          // напоминаний об оплате.
-          booked_at:
-            isTattooBooking || isCampaignBooking || isConsultationBooking
-              ? new Date().toISOString()
-              : liveCard.booked_at,
-          payment_reminder_early_sent: isTattooBooking ? null : liveCard.payment_reminder_early_sent,
+          // (findRecentBookings/buildNewBookingsDigest).
+          booked_at: new Date().toISOString(),
         };
       }
     }
@@ -1077,9 +1045,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // если Extractor его уверенно определил.
     const responderLastMessageBase =
       messageText ??
-      (extracted.photo_purpose === 'payment_proof'
-        ? '[клиент прислал подтверждение оплаты]'
-        : extracted.photo_purpose === 'reference'
+      (extracted.photo_purpose === 'reference'
           ? '[клиент прислал референс по тату]'
           : hasPhoto
             ? '[клиент прислал фото без подписи]'
@@ -1116,28 +1082,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       stepRepeatCount,
     });
 
-    // 9b. РЕКВИЗИТЫ ПРЕДОПЛАТЫ. На шаге подтверждения тату дописываем
-    // реквизиты ДЕТЕРМИНИРОВАННО из env, а не через LLM.
     let finalReply = replyText;
-    if (nextStep === 'confirm_slot_awaiting_payment') {
-      const payBlock = buildPaymentDetailsBlock();
-      if (payBlock) {
-        finalReply = replyText ? `${replyText}\n\n${payBlock}` : payBlock;
-      } else {
-        // PAYMENT_BIT и PAYMENT_BANK не заданы — buildPaymentDetailsBlock
-        // сама это уже логирует (console.warn), но лог никто не читает в
-        // моменте: клиент тем временем получает подтверждение брони БЕЗ
-        // реквизитов и не может оплатить. Будим мастера напрямую.
-        try {
-          await sendTelegramMessage(
-            MASTER_TELEGRAM_ID,
-            '⚠️ PAYMENT_BIT и PAYMENT_BANK не заданы — клиенту отправлено подтверждение брони без реквизитов оплаты. Проверь переменные окружения в Vercel.'
-          );
-        } catch (payAlertErr) {
-          console.error('Payment-details-missing alert to master failed:', payAlertErr);
-        }
-      }
-    }
 
     // Все уведомления мастеру о клиенте идут со ссылками «написать»:
     // с телефона мастер не может искать клиента по Telegram-id.
@@ -1225,7 +1170,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         try {
           if (await sendMasterNote(text)) {
             if (forwardClientMessage && chatId && message.message_id) {
-              // Без самого скрина "передала" было бы неправдой.
+              // Без самого фото "передала" было бы неправдой.
               if (!(await forwardTelegramMessage(MASTER_TELEGRAM_ID, chatId, message.message_id))) return false;
             }
             return true;
@@ -1240,9 +1185,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     let loggedStep: string = nextStep;
     if (mainNote) {
-      const delivered = await deliverToMaster(mainNote, nextStep === 'payment_screenshot_received');
+      const delivered = await deliverToMaster(mainNote, nextStep === 'booked_photo_forwarded');
       if (!delivered && GATED_HANDOFF_STEPS.has(nextStep)) {
-        finalReply = failureNotice(nextStep === 'payment_screenshot_received' ? 'screenshot' : 'handoff', lastMessageForRecord, telegramLanguageCode);
+        finalReply = failureNotice(nextStep === 'booked_photo_forwarded' ? 'screenshot' : 'handoff', lastMessageForRecord, telegramLanguageCode);
         loggedStep = 'master_handoff_failed';
       } else if (!delivered && BOOKING_STEPS.has(nextStep)) {
         finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord, telegramLanguageCode)}`.trim();
@@ -1344,7 +1289,6 @@ function recordToClientCard(
     placement: fields.placement ?? null,
     first_tattoo: fields.first_tattoo ?? null,
     existing_tattoo: fields.existing_tattoo ?? null,
-    direct_tattoo_allowed: fields.direct_tattoo_allowed ?? null,
     consultation_needed: fields.consultation_needed ?? null,
     active_work_time_estimate: fields.active_work_time_estimate ?? null,
     price_quoted: fields.price_quoted ?? null,
@@ -1359,7 +1303,6 @@ function recordToClientCard(
     contact_channel: fields.contact_channel ?? null,
     social_link: fields.social_link ?? null,
     social_asked: fields.social_asked ?? null,
-    payment_status: fields.deposit_status ?? null,
     client_type: fields.client_type ?? null,
     skin_notes: fields.skin_notes ?? null,
     spam_count: fields.spam_count ?? 0,
@@ -1367,9 +1310,7 @@ function recordToClientCard(
     slot_options: parseSlotOptions(fields.slot_options),
     booked_slot_display: fields.booked_slot_display ?? null,
     booked_slot_start_iso: fields.booked_slot_start_iso ?? null,
-    payment_reminder_sent: fields.payment_reminder_sent ?? null,
     booked_at: fields.booked_at ?? null,
-    payment_reminder_early_sent: fields.payment_reminder_early_sent ?? null,
     reference_asked: fields.reference_asked ?? null,
     value_shown: fields.value_shown ?? null,
     photos_count: fields.photos_count ?? 0,
@@ -1428,7 +1369,6 @@ function clientCardToAirtableFields(
     placement: card.placement,
     first_tattoo: card.first_tattoo,
     existing_tattoo: card.existing_tattoo,
-    direct_tattoo_allowed: card.direct_tattoo_allowed,
     consultation_needed: card.consultation_needed,
     price_quoted: card.price_quoted,
     price_explained: card.price_explained,
@@ -1441,16 +1381,13 @@ function clientCardToAirtableFields(
     contact_channel: card.contact_channel,
     social_link: card.social_link,
     social_asked: card.social_asked,
-    deposit_status: card.payment_status,
     skin_notes: card.skin_notes,
     spam_count: card.spam_count,
     chosen_slot_id: card.chosen_slot_id,
     slot_options: card.slot_options ? card.slot_options.join(',') : '',
     booked_slot_display: card.booked_slot_display,
     booked_slot_start_iso: card.booked_slot_start_iso,
-    payment_reminder_sent: card.payment_reminder_sent,
     booked_at: card.booked_at,
-    payment_reminder_early_sent: card.payment_reminder_early_sent,
     reference_asked: card.reference_asked,
     value_shown: card.value_shown,
     photos_count: extra.photos_count,
@@ -1483,14 +1420,12 @@ function buildMasterNotification(
 ): string | null {
   const who = username ? `${clientLabel} (@${username})` : clientLabel;
   switch (step) {
-    case 'confirm_slot_awaiting_payment':
-      return `🎨 Новая бронь ТАТУ — ${who}. Слот закреплён, клиент ждёт реквизиты для предоплаты ${getDepositAmount()}₪.`;
     case 'confirm_consultation_booked':
       return getMasterProfile().consultationMode === 'in_person'
         ? `🗓 Новая КОНСУЛЬТАЦИЯ — ${who}. Слот забронирован. Бот адрес клиенту не называл: свяжись с клиентом сам, подтверди консультацию и сообщи точный адрес.`
         : `🗓 Новая КОНСУЛЬТАЦИЯ — ${who}. Слот забронирован. Напиши клиенту в выбранный им канал в назначенное время.`;
-    case 'payment_screenshot_received':
-      return `💰 ${who} прислал скрин предоплаты — проверь сумму и подтверди оплату (скрин переслан ниже).`;
+    case 'booked_photo_forwarded':
+      return `📷 ${who} (уже записан) прислал фото — переслано ниже. Посмотри и ответь клиенту сам.`;
     case 'new_project_after_booking':
       return `🆕 ${who} написал про вторую тату при активной записи. Текущая бронь не изменена. Новый запрос: ${lastMessage}`;
     case 'reschedule_requested_ping_master':
@@ -1527,20 +1462,4 @@ function pingOnEveryMessage(): boolean {
 function buildGenericMessagePing(clientLabel: string, username: string, messageText: string): string {
   const who = username ? `${clientLabel} (@${username})` : clientLabel;
   return `📩 ${who}: ${messageText}`;
-}
-
-// Блок реквизитов предоплаты, собранный из env-переменных.
-export function buildPaymentDetailsBlock(): string | null {
-  const bit = (process.env.PAYMENT_BIT ?? '').trim();
-  const bank = (process.env.PAYMENT_BANK ?? '').trim();
-  if (!bit && !bank) {
-    console.warn('PAYMENT_BIT / PAYMENT_BANK not set — payment details block skipped');
-    return null;
-  }
-
-  const lines = [`реквизиты для предоплаты ${getDepositAmount()}₪ (на выбор):`];
-  if (bit) lines.push(`📱 Bit: ${bit}`);
-  if (bank) lines.push(`🏦 банковский перевод: ${bank}`);
-  lines.push('после оплаты пришли, пожалуйста, скрин 🙏');
-  return lines.join('\n');
 }
