@@ -115,7 +115,6 @@ export interface ResponderInput {
 //    ask_wants_to_book/*_followup_chat — тогда можно будет пересмотреть.
 const PRECISION_CRITICAL_STEPS: ReadonlySet<NextStep> = new Set<NextStep>([
   'quote_price',
-  'confirm_slot_awaiting_payment',
   'confirm_consultation_booked',
   'campaign_handoff',
   'campaign_confirm_slot',
@@ -140,7 +139,6 @@ const PRECISION_CRITICAL_STEPS: ReadonlySet<NextStep> = new Set<NextStep>([
   // 5) Шаги со слотами (решение Anna, 2026-11-29). На mini клиент на иврите
   //    получил список окон по-русски, бот спорил «это не русский», повторял
   //    отклонённые окна и писал «закрепим» без записи — клиент ушёл.
-  'show_tattoo_slots',
   'show_consultation_slots',
   'slot_taken_pick_again',
   'unclear_slot_choice',

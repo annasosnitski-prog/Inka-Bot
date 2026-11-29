@@ -173,22 +173,17 @@ ok('нет данных → null', projectTotalEstimate('роза || medium, и�
 ok('старый формат → null', projectTotalEstimate('project ≈4800 суммарно') === null);
 ok('слово "итог" в левой части не считается', projectTotalEstimate('итог ≈ 5000₪ || medium') === null);
 
-console.log('\n▶ tattooBooking master принуждает консультацию в коде');
+console.log('\n▶ любой запрос на тату → консультация у всех мастеров (код, не модель)');
 const raw = {
-  idea: 'роза', size: '10 см', category: 'medium', direct_tattoo_allowed: 'yes', consultation_needed: 'no',
+  idea: 'роза', size: '10 см', category: 'medium', consultation_needed: 'no',
 } as unknown as ExtractorOutput;
-withEnv({ MASTER_PROFILE: 'platon', PRICING_PROFILE: undefined }, () => {
-  const n = normalizeExtractorOutput(raw);
-  ok('Платон: средняя работа всё равно на консультацию', n.direct_tattoo_allowed === 'no' && n.consultation_needed === 'yes');
-});
-withEnv({ MASTER_PROFILE: undefined, PRICING_PROFILE: undefined }, () => {
-  const n = normalizeExtractorOutput(raw);
-  ok('Аня: средняя работа может идти прямой записью', n.direct_tattoo_allowed === 'yes');
-});
-withEnv({ MASTER_PROFILE: 'platon', PRICING_PROFILE: undefined }, () => {
-  const n = normalizeExtractorOutput({ direct_tattoo_allowed: 'yes' } as unknown as ExtractorOutput);
-  ok('Платон: "yes" без идеи в сообщении всё равно → консультация', n.direct_tattoo_allowed === 'no' && n.consultation_needed === 'yes');
-});
+for (const id of ['platon', undefined]) {
+  withEnv({ MASTER_PROFILE: id, PRICING_PROFILE: undefined }, () => {
+    const n = normalizeExtractorOutput(raw);
+    ok(`${id ?? 'anya'}: средняя работа → консультация`, n.consultation_needed === 'yes');
+    ok(`${id ?? 'anya'}: прямой записи на тату в выходе экстрактора нет`, !('direct_tattoo_allowed' in n) || (n as unknown as Record<string, unknown>).direct_tattoo_allowed === undefined);
+  });
+}
 
 console.log('\n▶ inkaRepliesSinceStep');
 const h = (steps: (string | undefined)[]): DialogEntry[] =>

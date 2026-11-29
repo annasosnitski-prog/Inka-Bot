@@ -126,52 +126,6 @@ export async function findClientsByName(query: string): Promise<ClientRecord[]> 
   return data.records ?? [];
 }
 
-// Клиенты с тату-бронью, за которую ещё не пришла предоплата и по которой
-// мастеру ещё не отправлялось напоминание — источник для cron-джобы
-// /api/payment-reminders (шаг 6 #4). Именно deposit_status = "waiting_prepayment"
-// (не waiting_confirmation) — если клиент уже прислал скрин, это её забота
-// подтвердить оплату, а не напоминание "клиент ничего не прислал".
-export async function findClientsAwaitingPayment(): Promise<ClientRecord[]> {
-  const formula =
-    `AND({deposit_status} = "waiting_prepayment", {payment_reminder_sent} != "yes", {booked_slot_start_iso} != "")`;
-  const url = `${AIRTABLE_API_URL}?filterByFormula=${encodeURIComponent(formula)}&maxRecords=100`;
-
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Airtable payment-reminder search failed: ${res.status} ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  return data.records ?? [];
-}
-
-// Клиенты с тату-бронью, ожидающей предоплаты — та же выборка, что и
-// findClientsAwaitingPayment (deposit_status = "waiting_prepayment"), но БЕЗ
-// фильтра по payment_reminder_sent — источник для РАННЕГО окна напоминания
-// (см. pages/api/payment-reminders.ts), у которого свой отдельный гвард
-// payment_reminder_early_sent, не связанный с поздним (≤36ч до слота).
-// Фильтруем по booked_at, а не booked_slot_start_iso — раннее напоминание
-// считает время С МОМЕНТА БРОНИ, не время ДО слота.
-export async function findClientsAwaitingPaymentEarly(): Promise<ClientRecord[]> {
-  const formula =
-    `AND({deposit_status} = "waiting_prepayment", {payment_reminder_early_sent} != "yes", {booked_at} != "")`;
-  const url = `${AIRTABLE_API_URL}?filterByFormula=${encodeURIComponent(formula)}&maxRecords=100`;
-
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${AIRTABLE_TOKEN}` },
-  });
-
-  if (!res.ok) {
-    throw new Error(`Airtable early-payment-reminder search failed: ${res.status} ${await res.text()}`);
-  }
-
-  const data = await res.json();
-  return data.records ?? [];
-}
-
 // Клиенты, которым уже показали цену, но которые ещё не ответили да/нет на
 // "хочешь записаться?" (wants_to_book пусто) — источник для cron-джобы
 // /api/warm-lead-reminders. lead_status = "new" отсекает тех, кто уже ушёл

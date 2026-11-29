@@ -7,6 +7,8 @@ export interface MessageFlags {
 }
 
 export function isBooked(card: ClientCard): boolean {
+  // tattoo_booked_waiting_payment — только у старых карточек (прямая бронь
+  // тату до 2026-11-29), их по-прежнему считаем записанными.
   return (
     card.lead_status === 'tattoo_booked_waiting_payment' ||
     card.lead_status === 'consultation_booked'
@@ -58,7 +60,6 @@ export function mergeClientCard(
       skin_notes: extracted.skin_notes,
       category: extracted.category,
       active_work_time_estimate: extracted.active_work_time_estimate,
-      direct_tattoo_allowed: extracted.direct_tattoo_allowed,
       consultation_needed: extracted.consultation_needed,
       price_quoted: extracted.price_quoted,
       price_explained: extracted.price_explained,
@@ -71,12 +72,9 @@ export function mergeClientCard(
       decline_reason_asked: null,
       chosen_slot_id: null,
       slot_options: null,
-      payment_status: null,
       booked_slot_display: null,
       booked_slot_start_iso: null,
-      payment_reminder_sent: null,
       booked_at: null,
-      payment_reminder_early_sent: null,
       // Explicit "no" means: for THIS new project a reference has not yet
       // been asked/supplied. This distinguishes it from legacy cards where
       // reference_asked=null but photos_count>0 already proves an old photo.
@@ -116,8 +114,6 @@ export function mergeClientCard(
     category: extracted.category ?? current.category,
     active_work_time_estimate:
       extracted.active_work_time_estimate ?? current.active_work_time_estimate,
-    direct_tattoo_allowed:
-      extracted.direct_tattoo_allowed ?? current.direct_tattoo_allowed,
     consultation_needed:
       extracted.consultation_needed ?? current.consultation_needed,
     price_quoted: extracted.price_quoted ?? current.price_quoted,

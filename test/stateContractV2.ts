@@ -31,7 +31,6 @@ function card(over: Partial<ClientCard> = {}): ClientCard {
     placement: 'предплечье',
     first_tattoo: 'no',
     existing_tattoo: 'no',
-    direct_tattoo_allowed: 'yes',
     consultation_needed: 'no',
     active_work_time_estimate: '<=3h',
     price_quoted: '800₪',
@@ -46,7 +45,6 @@ function card(over: Partial<ClientCard> = {}): ClientCard {
     contact_channel: 'telegram',
     social_link: null,
     social_asked: 'yes',
-    payment_status: null,
     client_type: null,
     skin_notes: null,
     spam_count: 0,
@@ -54,9 +52,7 @@ function card(over: Partial<ClientCard> = {}): ClientCard {
     slot_options: ['ev1'],
     booked_slot_display: null,
     booked_slot_start_iso: null,
-    payment_reminder_sent: null,
     booked_at: null,
-    payment_reminder_early_sent: null,
     reference_asked: 'yes',
     value_shown: 'yes',
     photos_count: 0,
@@ -105,7 +101,6 @@ function extracted(over: Partial<ExtractorOutput> = {}): ExtractorOutput {
     first_tattoo: 'no',
     category: 'small',
     active_work_time_estimate: '<=3h',
-    direct_tattoo_allowed: 'yes',
     consultation_needed: 'no',
     price_quoted: '800₪',
     price_explained: null,
@@ -238,7 +233,7 @@ eq(
 eq(
   'client explicitly clarifying this turn clears the persisted lock',
   getNextStep(card({ service_fit: 'not_offered' }), signals({ service_fit: 'allowed' })),
-  'show_tattoo_slots'
+  'show_consultation_slots'
 );
 eq(
   'the clarifying question is asked once: a SECOND fresh needs_clarification (client answered/elaborated, still unconfirmed) does not repeat it',
@@ -248,7 +243,7 @@ eq(
 eq(
   'resolving to allowed after being asked once clears the lock as usual, not the new followup step',
   getNextStep(card({ service_fit: 'needs_clarification' }), signals({ service_fit: 'allowed' })),
-  'show_tattoo_slots'
+  'show_consultation_slots'
 );
 eq(
   'resolving to not_offered after being asked once still gives the refusal, not the followup step',
@@ -307,40 +302,25 @@ eq(
 eq(
   'picking a slot is exempt from the needs_clarification gate — the lock never cleared, but the pick must still land',
   getNextStep(
-    card({ service_fit: 'needs_clarification', lead_status: 'slots_shown', slot_options: ['ev1'], direct_tattoo_allowed: 'no' }),
+    card({ service_fit: 'needs_clarification', lead_status: 'slots_shown', slot_options: ['ev1'] }),
     signals({ client_picked_slot_id: 'ev1' })
   ),
   'confirm_consultation_booked'
 );
 
-console.log('\n▶ v2 booked-photo classification');
+console.log('\n▶ booked photo → forwarded to master (no payment flow in the bot)');
 const bookedPhoto = card({
-  lead_status: 'tattoo_booked_waiting_payment',
-  payment_status: 'waiting_prepayment',
+  lead_status: 'consultation_booked',
   has_photo_this_message: true,
   slot_options: null,
+  price_shown: 'yes',
+  value_shown: 'yes',
 });
-eq(
-  'real payment proof enters confirmation flow',
-  getNextStep(bookedPhoto, signals({ photo_purpose: 'payment_proof' })),
-  'payment_screenshot_received'
-);
-eq(
-  'tattoo reference is NOT treated as payment proof',
-  getNextStep(bookedPhoto, signals({ photo_purpose: 'reference' })),
-  'booked_followup_chat'
-);
-eq(
-  'unclassified booked photo asks what it is',
-  getNextStep(bookedPhoto, signals({ photo_purpose: 'unknown' })),
-  'clarify_booked_photo'
-);
-const paymentPatch = getCardPatchForStep(
-  'payment_screenshot_received',
-  bookedPhoto,
-  signals({ photo_purpose: 'payment_proof' })
-);
-eq('payment proof patch waits for master confirmation', paymentPatch.payment_status, 'waiting_confirmation');
+eq('any photo after booking is forwarded to the master',
+  getNextStep(bookedPhoto, signals({ photo_purpose: 'reference' })), 'booked_photo_forwarded');
+eq('legacy tattoo booking photo (e.g. old prepayment screenshot) is forwarded too',
+  getNextStep(card({ lead_status: 'tattoo_booked_waiting_payment', has_photo_this_message: true, slot_options: null }), signals({ photo_purpose: 'unknown' })),
+  'booked_photo_forwarded');
 
 console.log('\n▶ v2 new-project merge');
 const oldProject = card({
@@ -364,7 +344,6 @@ const newProject = mergeClientCard(
     existing_tattoo: null,
     category: null,
     active_work_time_estimate: null,
-    direct_tattoo_allowed: null,
     consultation_needed: null,
     price_quoted: null,
     price_explained: null,
@@ -388,7 +367,6 @@ const booked = card({
   lead_status: 'tattoo_booked_waiting_payment',
   idea: 'забронированная роза',
   placement: 'предплечье',
-  payment_status: 'waiting_prepayment',
   slot_options: null,
 });
 const protectedBooked = mergeClientCard(
@@ -425,21 +403,12 @@ eq(
 
 console.log('\n▶ v2 price contract');
 eq(
-  'direct tattoo cannot proceed with explained-only price',
-  getNextStep(
-    card({ price_quoted: null, price_explained: 'yes', direct_tattoo_allowed: 'yes' }),
-    signals()
-  ),
-  'quote_price'
-);
-eq(
   'consultation project may proceed after price was explained without fake exact quote',
   getNextStep(
     card({
       category: 'project',
       price_quoted: null,
       price_explained: 'yes',
-      direct_tattoo_allowed: 'no',
       consultation_needed: 'yes',
       contact_channel: 'telegram',
     }),
