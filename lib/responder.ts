@@ -81,6 +81,8 @@ export interface ResponderInput {
   // a photo with no caption). See lib/prompts/responder.txt, ЯЗЫК:
   // last_client_message still wins whenever it's present.
   telegramLanguageCode?: string | null;
+  // Сколько последних ответов Инки подряд уже были этим же шагом.
+  stepRepeatCount?: number;
 }
 
 // Шаги, где точность стоит дороже экономии, остаются на полноразмерной
@@ -169,6 +171,7 @@ export async function runResponder(input: ResponderInput): Promise<string> {
       campaign_pending_field: input.campaignPendingField ?? null,
       last_campaign: input.lastCampaign ?? null,
       telegram_language_code: input.telegramLanguageCode ?? null,
+      step_repeat_count: input.stepRepeatCount ?? 0,
     },
     null,
     2

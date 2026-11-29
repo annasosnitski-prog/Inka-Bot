@@ -13,7 +13,7 @@ import { getNextStep, getCardPatchForStep, getEffectivePickedSlotId, isEarlyCons
 import type { ClientCard, MessageSignals, NextStep } from '../../lib/stateMachine';
 import { runResponder } from '../../lib/responder';
 import { runAdmin } from '../../lib/admin';
-import { appendDialogTurn, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
+import { appendDialogTurn, consecutiveInkaSteps, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
 import { getAvailableSlots, bookSlot, formatSlotForDisplay, detectSlotLocale } from '../../lib/calendar';
 import type { BookingType, AvailableSlot } from '../../lib/calendar';
 import {
@@ -62,6 +62,14 @@ const GATED_HANDOFF_STEPS = new Set<string>([
   'new_project_after_booking',
   'slot_change_requested_waiting',
   'no_more_slots_waiting',
+]);
+// Шаги, которые при повторе подряд означают, что диалог буксует.
+const LOOP_GUARD_STEPS = new Set<string>([
+  'ask_idea', 'ask_placement', 'ask_size', 'ask_existing_tattoo_or_skin',
+  'ask_phone', 'ask_name', 'ask_contact_channel', 'slot_held_ask_contacts',
+  'ask_wants_to_book', 'clarify_booking_intent', 'clarify_service_fit',
+  'show_tattoo_slots', 'show_consultation_slots', 'unclear_slot_choice',
+  'slot_taken_pick_again', 'slot_preference_clarify', 'no_more_slots_waiting',
 ]);
 const BOOKING_STEPS = new Set<string>(['confirm_slot_awaiting_payment', 'confirm_consultation_booked', 'campaign_confirm_slot']);
 
@@ -1022,6 +1030,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       ? `${responderLastMessageBase ?? ''}\n[на фото видно: ${extracted.skin_visual_hint}]`.trim()
       : responderLastMessageBase;
 
+    // ЗАЩИТА ОТ ЗАЦИКЛИВАНИЯ. Сколько раз подряд Инка уже отвечала этим же
+    // шагом. Responder получает число и на повторе меняет подход, а на
+    // третьем подряд одинаковом шаге мастеру уходит пинг: клиент застрял, и
+    // дальше лучше подключиться человеку (реальный случай: клиент на иврите
+    // ходил по кругу между списком окон и «назови номер»).
+    const stepRepeatCount = consecutiveInkaSteps(parseDialogHistory(existing), nextStep);
+    const isStuckLoop = LOOP_GUARD_STEPS.has(nextStep) && stepRepeatCount === 2;
+
     const replyText = await runResponder({
       nextStep,
       clientCard: finalCard,
@@ -1035,6 +1051,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // question naturally instead of vaguely.
       lastCampaign: nextStep === 'campaign_return_confirm' ? getCampaign(finalCard.campaign_last_id) : null,
       telegramLanguageCode,
+      stepRepeatCount,
     });
 
     // 9b. РЕКВИЗИТЫ ПРЕДОПЛАТЫ. На шаге подтверждения тату дописываем
@@ -1113,6 +1130,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             );
 
     const extraNotes: string[] = [];
+    if (isStuckLoop) {
+      extraNotes.push(
+        `🔁 ${who} застрял(а): Инка третий раз подряд на шаге «${nextStep}». Лучше написать клиенту самому.${contactDetails ? ` Контакт: ${contactDetails}.` : ''} Последнее сообщение: "${lastMessageForRecord}"`
+      );
+    }
     if (isCreatingSecondProject) {
       extraNotes.push(
         `🆕 ${who} начал(а) второй, независимый проект при активной записи. Текущая бронь не изменена — веду второй проект отдельно, как обычного нового клиента.`

@@ -11,7 +11,7 @@ import { getCampaign } from '../lib/campaigns';
 import { resolveMasterTelegramId } from '../lib/masterTelegramId';
 import { tagDisplayLabel, tagsForRequest, busyMarkerForTag, resolveCalendarId } from '../lib/calendar';
 import { parseAddSlotCommand } from '../lib/addSlotParser';
-import { inkaRepliesSinceStep, lastInkaStep, type DialogEntry } from '../lib/dialogLog';
+import { inkaRepliesSinceStep, consecutiveInkaSteps, lastInkaStep, type DialogEntry } from '../lib/dialogLog';
 
 let passed = 0;
 let failed = 0;
@@ -197,6 +197,8 @@ const h = (steps: (string | undefined)[]): DialogEntry[] =>
     { from: 'inka' as const, text: 'i', ts: '', ...(st ? { step: st } : {}) },
   ]);
 ok('шага нет → null', inkaRepliesSinceStep(h(['quote_price']), 'ask_wants_to_book') === null);
+ok('повтор шага: 2 подряд', consecutiveInkaSteps(h(['ask_phone', 'unclear_slot_choice', 'unclear_slot_choice']), 'unclear_slot_choice') === 2);
+ok('повтор шага: прерван другим шагом', consecutiveInkaSteps(h(['unclear_slot_choice', 'ask_phone']), 'unclear_slot_choice') === 0);
 ok('последний ответ — этот шаг → 0', inkaRepliesSinceStep(h(['quote_price', 'ask_wants_to_book']), 'ask_wants_to_book') === 0);
 ok(
   'два ответа после → 2',
