@@ -123,6 +123,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     return res.status(200).json({ ok: true, info: 'inka-bot webhook alive' });
   }
 
+  // Защита вебхука. Если задан TELEGRAM_WEBHOOK_SECRET (и тот же secret_token
+  // передан в setWebhook), принимаем только запросы самого Telegram.
+  const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET ?? '').trim();
+  if (webhookSecret && req.headers['x-telegram-bot-api-secret-token'] !== webhookSecret) {
+    console.warn('Telegram webhook: wrong or missing secret token, update ignored');
+    return res.status(200).json({ ok: true });
+  }
+
   const update = req.body;
   const message = update?.message;
 
@@ -145,6 +153,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
   const telegramId = message.from?.id;
   const chatId = message.chat?.id;
+
+  // В настоящем личном чате chat.id всегда равен from.id. Поддельный запрос
+  // на вебхук мог бы выдать себя за мастера (from.id = id мастера) и
+  // получить ответ admin-режима (карточки и телефоны клиентов) в свой чат.
+  if (telegramId && chatId && Number(chatId) !== Number(telegramId)) {
+    console.warn('Telegram webhook: chat.id != from.id in a private chat, update ignored');
+    return res.status(200).json({ ok: true });
+  }
 
   if (message.voice) {
     if (chatId) {
