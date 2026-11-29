@@ -294,6 +294,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     let existing: ClientRecord | null = primaryRecord;
     let currentCard = recordToClientCard(telegramId, existing?.fields ?? {});
+    // Мастер сам записывает на сеанс (Платон): старая карточка с прямой
+    // записью на тату не должна увести клиента в маршрут с предоплатой.
+    if (getMasterProfile().tattooBooking === 'master' && currentCard.direct_tattoo_allowed === 'yes') {
+      currentCard = { ...currentCard, direct_tattoo_allowed: 'no', consultation_needed: 'yes' };
+    }
 
     // 1c. АКТИВАЦИЯ/ПЕРЕКЛЮЧЕНИЕ КАМПАНИИ. Распознанный выше валидный
     // /start <campaign_id> всегда полностью заменяет campaign-состояние
