@@ -13,8 +13,8 @@ import { getNextStep, getCardPatchForStep, getEffectivePickedSlotId, isEarlyCons
 import type { ClientCard, MessageSignals, NextStep } from '../../lib/stateMachine';
 import { runResponder } from '../../lib/responder';
 import { runAdmin } from '../../lib/admin';
-import { appendDialogTurn, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
-import { getAvailableSlots, bookSlot, formatSlotForDisplay } from '../../lib/calendar';
+import { appendDialogTurn, consecutiveInkaSteps, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
+import { getAvailableSlots, bookSlot, formatSlotForDisplay, detectSlotLocale, filterSlotsByPreference, hasSlotPreference } from '../../lib/calendar';
 import type { BookingType, AvailableSlot } from '../../lib/calendar';
 import {
   sendTelegramMessage,
@@ -63,33 +63,61 @@ const GATED_HANDOFF_STEPS = new Set<string>([
   'slot_change_requested_waiting',
   'no_more_slots_waiting',
 ]);
+// Шаги, которые при повторе подряд означают, что диалог буксует.
+const LOOP_GUARD_STEPS = new Set<string>([
+  'ask_idea', 'ask_placement', 'ask_size', 'ask_existing_tattoo_or_skin',
+  'ask_phone', 'ask_name', 'ask_contact_channel', 'slot_held_ask_contacts',
+  'ask_wants_to_book', 'clarify_booking_intent', 'clarify_service_fit',
+  'show_tattoo_slots', 'show_consultation_slots', 'unclear_slot_choice',
+  'slot_taken_pick_again', 'slot_preference_clarify', 'no_more_slots_waiting',
+]);
 const BOOKING_STEPS = new Set<string>(['confirm_slot_awaiting_payment', 'confirm_consultation_booked', 'campaign_confirm_slot']);
 
 // Сообщения клиенту при недоставке пинга мастеру: язык по последнему
 // сообщению клиента (иврит / кириллица / иначе английский).
-type NoticeKind = 'handoff' | 'screenshot' | 'booking' | 'photo';
+type NoticeKind = 'handoff' | 'screenshot' | 'booking' | 'photo' | 'voice' | 'unsupported' | 'error';
 const NOTICES: Record<'ru' | 'he' | 'en', Record<NoticeKind, string>> = {
   ru: {
     handoff: 'Не получилось передать это мастеру прямо сейчас. Напиши мне ещё раз чуть позже, и я попробую снова.',
     screenshot: 'Не получилось передать скрин мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
     booking: 'Запись закреплена, но я не уверена, что мастер уже получил уведомление. Он увидит её в календаре.',
     photo: 'Не получилось передать это фото мастеру прямо сейчас. Пришли его, пожалуйста, ещё раз чуть позже.',
+    voice: 'Я пока не умею слушать голосовые — напиши текстом.',
+    unsupported: 'я пока понимаю только текст и фото 🙂 опиши, пожалуйста, идею словами или пришли референс картинкой.',
+    error: 'что-то пошло не так на моей стороне 🙏 напиши, пожалуйста, чуть позже — я уже разбираюсь.',
   },
   he: {
     handoff: 'לא הצלחתי להעביר את זה למאסטר ברגע זה. כתבו לי שוב קצת מאוחר יותר ואנסה שוב.',
     screenshot: 'לא הצלחתי להעביר את הצילום למאסטר ברגע זה. שלחו אותו שוב קצת מאוחר יותר, בבקשה.',
-    booking: 'ההזמנה נשמרה, אבל אני לא בטוחה שהמאסטר כבר קיבל הודעה. הוא יראה אותה ביומן.',
+    booking: 'ההזמנה נשמרה, אבל אני לא בטוחה שהמאסטר כבר קיבל הודעה. ההזמנה כבר ביומן.',
     photo: 'לא הצלחתי להעביר את התמונה למאסטר ברגע זה. שלחו אותה שוב קצת מאוחר יותר, בבקשה.',
+    voice: 'אני עדיין לא יודעת להקשיב להודעות קוליות, אפשר לכתוב בטקסט? 🙏',
+    unsupported: 'כרגע אני מבינה רק טקסט ותמונות 🙂 אפשר לתאר את הרעיון במילים או לשלוח רפרנס בתמונה.',
+    error: 'משהו השתבש אצלי 🙏 אפשר לכתוב שוב עוד כמה דקות? אני כבר בודקת.',
   },
   en: {
     handoff: "I couldn't pass this to the master right now. Please write me again a bit later and I'll try again.",
     screenshot: "I couldn't pass the screenshot to the master right now. Please send it again a bit later.",
     booking: "Your booking is saved, but I'm not sure the master has been notified yet. They will see it in the calendar.",
     photo: "I couldn't pass this photo to the master right now. Please send it again a bit later.",
+    voice: "I can't listen to voice messages yet, please write it as text.",
+    unsupported: 'For now I understand only text and photos 🙂 please describe the idea in words or send a reference picture.',
+    error: 'Something went wrong on my side 🙏 please write again in a few minutes, I am already on it.',
   },
 };
-function failureNotice(kind: NoticeKind, clientText: string): string {
-  const lang = /[֐-׿]/.test(clientText) ? 'he' : /[а-яё]/i.test(clientText) ? 'ru' : 'en';
+// Текста нет (голосовое, стикер) или он без букв — язык по language_code
+// Telegram, иначе русский. Раньше клиент на иврите на голосовое получал
+// ответ по-русски.
+function failureNotice(kind: NoticeKind, clientText: string | null, telegramLanguageCode?: string | null): string {
+  const t = clientText ?? '';
+  let lang: 'ru' | 'he' | 'en';
+  if (/[\u0590-\u05FF]/.test(t)) lang = 'he';
+  else if (/[а-яё]/i.test(t)) lang = 'ru';
+  else if (/[a-z]/i.test(t)) lang = 'en';
+  else {
+    const code = (telegramLanguageCode ?? '').toLowerCase();
+    lang = code.startsWith('he') || code === 'iw' ? 'he' : code.startsWith('en') ? 'en' : 'ru';
+  }
   return NOTICES[lang][kind];
 }
 
@@ -101,6 +129,14 @@ function minNonNull(...values: Array<number | null>): number | null {
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   if (req.method !== 'POST') {
     return res.status(200).json({ ok: true, info: 'inka-bot webhook alive' });
+  }
+
+  // Защита вебхука. Если задан TELEGRAM_WEBHOOK_SECRET (и тот же secret_token
+  // передан в setWebhook), принимаем только запросы самого Telegram.
+  const webhookSecret = (process.env.TELEGRAM_WEBHOOK_SECRET ?? '').trim();
+  if (webhookSecret && req.headers['x-telegram-bot-api-secret-token'] !== webhookSecret) {
+    console.warn('Telegram webhook: wrong or missing secret token, update ignored');
+    return res.status(200).json({ ok: true });
   }
 
   const update = req.body;
@@ -126,9 +162,17 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const telegramId = message.from?.id;
   const chatId = message.chat?.id;
 
+  // В настоящем личном чате chat.id всегда равен from.id. Поддельный запрос
+  // на вебхук мог бы выдать себя за мастера (from.id = id мастера) и
+  // получить ответ admin-режима (карточки и телефоны клиентов) в свой чат.
+  if (telegramId && chatId && Number(chatId) !== Number(telegramId)) {
+    console.warn('Telegram webhook: chat.id != from.id in a private chat, update ignored');
+    return res.status(200).json({ ok: true });
+  }
+
   if (message.voice) {
     if (chatId) {
-      await sendTelegramMessage(chatId, 'Я пока не умею слушать голосовые — напиши текстом.');
+      await sendTelegramMessage(chatId, failureNotice('voice', null, message.from?.language_code ?? null));
     }
     return res.status(200).json({ ok: true });
   }
@@ -147,6 +191,12 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   const photoFileId = hasPhoto ? pickVisionTelegramPhoto(message.photo)?.file_id ?? null : null;
   const photoCaption: string | null = message.caption ?? null;
   let messageText: string | null = message.text ?? message.caption ?? null;
+  // Клиент поделился контактом кнопкой Telegram (часто так оставляют номер).
+  // Раньше это считалось «неподдерживаемым типом» и номер терялся.
+  if (!messageText && message.contact?.phone_number) {
+    const contactName = [message.contact.first_name, message.contact.last_name].filter(Boolean).join(' ');
+    messageText = `${message.contact.phone_number}${contactName ? ` ${contactName}` : ''}`;
+  }
 
   // DEEP LINK КАМПАНИЙ. Telegram доставляет "/start <payload>" как обычное
   // текстовое сообщение при переходе по ссылке t.me/bot?start=<payload>.
@@ -220,10 +270,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   // отвечал бы "я понимаю только текст и фото" вместо запуска воронки.
   if (!messageText && !hasPhoto && !isAdminSender && !isStartCommand) {
     if (chatId) {
-      await sendTelegramMessage(
-        chatId,
-        'я пока понимаю только текст и фото 🙂 опиши, пожалуйста, идею словами или пришли референс картинкой.'
-      );
+      await sendTelegramMessage(chatId, failureNotice('unsupported', null, telegramLanguageCode));
     }
     return res.status(200).json({ ok: true });
   }
@@ -247,6 +294,11 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 
     let existing: ClientRecord | null = primaryRecord;
     let currentCard = recordToClientCard(telegramId, existing?.fields ?? {});
+    // Мастер сам записывает на сеанс (Платон): старая карточка с прямой
+    // записью на тату не должна увести клиента в маршрут с предоплатой.
+    if (getMasterProfile().tattooBooking === 'master' && currentCard.direct_tattoo_allowed === 'yes') {
+      currentCard = { ...currentCard, direct_tattoo_allowed: 'no', consultation_needed: 'yes' };
+    }
 
     // 1c. АКТИВАЦИЯ/ПЕРЕКЛЮЧЕНИЕ КАМПАНИИ. Распознанный выше валидный
     // /start <campaign_id> всегда полностью заменяет campaign-состояние
@@ -574,7 +626,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       last_inka_step: lastInkaStep(parseDialogHistory(existing)),
       client_asks_for_slots:
         extracted.client_asks_for_slots === true ||
-        /когда\s+(можно\s+)?(прийти|придти|записаться)|какие\s+(есть\s+)?(даты|окна|дни|свободные)|когда\s+(у\s+(него|не[её]|мастера)\s+)?(есть\s+)?(свободн|окн)|покажи(те)?\s+(окна|даты|время|свободн)/i.test(messageText ?? ''),
+        /когда\s+(можно\s+)?(прийти|придти|записаться)|какие\s+(есть\s+)?(даты|окна|дни|свободные)|когда\s+(у\s+(него|не[её]|мастера)\s+)?(есть\s+)?(свободн|окн)|покажи(те)?\s+(окна|даты|время|свободн)/i.test(messageText ?? '') ||
+        /מתי\s+(אפשר|אפשרי|יש|פנוי)|מה\s+(יש\s+)?פנוי|איזה\s+(ימים|תאריכים|שעות|זמנים)\s+(יש|פנוי)|יש\s+(תור|תורים|מקום|זמן|חלון|חלונות)\s+(פנוי|ב|השבוע|לשבוע)|when\s+(can\s+i\s+come|are\s+you\s+free)|(free|available)\s+(slots|dates|times)/i.test(messageText ?? ''),
       undecided_replies_ago: inkaRepliesSinceStep(parseDialogHistory(existing), 'undecided_followup_chat'),
     };
 
@@ -617,15 +670,26 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         'записаться', 'хочу записаться', 'запишите', 'запишите меня',
         'можно записаться', 'хочу забронировать', 'бронируй', 'го',
         'yes', 'yep', 'sure', 'lets go',
+        // Иврит: у Платона большинство клиентов пишут на иврите, а
+        // страховка раньше знала только русский.
+        'כן', 'בטח', 'יאללה', 'אשמח', 'סגור', 'סבבה', 'רוצה לקבוע',
+        'בוא נקבע', 'בואי נקבע', 'תקבע', 'תקבעי', 'קבע', 'נקבע', 'מעולה',
       ];
       // Окончательный отказ. Всё, что похоже на "подумаю/позже/не знаю" —
       // не отказ, а неопределённость (client_undecided), wants_to_book
       // остаётся пустым.
-      const noPatterns = ['нет', 'не', 'не надо', 'не хочу', 'нет, спасибо', 'не буду'];
+      const noPatterns = [
+        'нет', 'не', 'не надо', 'не хочу', 'нет, спасибо', 'не буду',
+        'no', 'no thanks',
+        'לא', 'לא תודה', 'לא רוצה', 'לא צריך',
+      ];
       const undecidedPatterns = [
         'пока нет', 'не сейчас', 'подумаю', 'позже', 'ещё подумаю', 'еще подумаю',
         'потом', 'пока думаю', 'не уверен', 'не уверена', 'пока не знаю', 'не знаю',
         'посмотрим',
+        'not now', 'maybe later', 'later', 'not sure', "i'll think",
+        'אחשוב', 'אני אחשוב', 'אני אחשוב על זה', 'לא יודע', 'לא יודעת',
+        'אולי', 'אולי אחר כך', 'נראה', 'עוד לא', 'לא עכשיו', 'אחר כך', 'בהמשך',
       ];
 
       const matchesYes = yesPatterns.some(
@@ -668,7 +732,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // время (PR #97: окна раньше телефона).
       (signals.client_asks_for_slots ||
         (extracted.phone && (messageText ?? '').replace(/\D/g, '').length >= 9) ||
-        /когда\s+(можно\s+)?(прийти|придти|записаться)|как\s+(можно\s+)?записаться|какие\s+(есть\s+)?(даты|окна|свободные)|когда\s+(будет\s+)?консультаци|(хочу|можно)\s+(записаться|на консультаци)/i.test(messageText ?? ''))
+        /когда\s+(можно\s+)?(прийти|придти|записаться)|как\s+(можно\s+)?записаться|какие\s+(есть\s+)?(даты|окна|свободные)|когда\s+(будет\s+)?консультаци|(хочу|можно)\s+(записаться|на консультаци)/i.test(messageText ?? '') ||
+        /מתי\s+(אפשר|אפשרי|יש)|יש\s+(תור|תורים|מקום|זמן|חלון|חלונות)|(לקבוע|לתאם)\s+(תור|ייעוץ|יעוץ|פגישה)|when\s+can\s+i\s+(come|book)|any\s+(free\s+)?(slots|dates)/i.test(messageText ?? ''))
     ) {
       signals.client_confirms_booking = 'yes';
       console.log('CODE OVERRIDE: client_confirms_booking = yes (телефон или вопрос "когда прийти" после цены)');
@@ -707,9 +772,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // текущий state действительно находится в слот-флоу. Раньше одного
     // routeChosen + phone было достаточно, поэтому уже забронированный
     // клиент мог зря триггерить календарь на любом follow-up сообщении.
+    // Слоты показываем на языке клиента (иврит/русский/английский).
+    const slotLocale = detectSlotLocale(lastMessageForRecord, telegramLanguageCode);
     let liveCard = mergedCard;
     let slotsDisplay: string[] | null = null;
     let rawSlots: AvailableSlot[] | null = null;
+    // Отклонённые окна клиента в листе ожидания: сохраняем их в карточке,
+    // даже если для выбора шага слоты на этом ходу пустые (см. ниже).
+    let preservedDeclinedSlotIds: string[] | null = null;
 
     const hasPhone = !!mergedCard.phone;
     const routeChosen =
@@ -775,8 +845,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           : null;
       try {
         const slots = await getAvailableSlots(slotType, 3, excludeIds);
+        // В листе ожидания slot_options — это уже отклонённые окна (их
+        // исключаем выше). Если новых нет, не затираем этот список пустым:
+        // иначе на следующем сообщении исключать нечего, и клиенту снова
+        // показываются те же отклонённые окна (реальный баг: клиент
+        // отказался от пн–ср, а бот по кругу присылал пн–ср).
+        if (isWaitingCycle && !campaignSelfBooksSlots && slots.length === 0) {
+          preservedDeclinedSlotIds = mergedCard.slot_options;
+        }
         liveCard = { ...mergedCard, slot_options: slots.map((s) => s.id) };
-        slotsDisplay = slots.map(formatSlotForDisplay);
+        slotsDisplay = slots.map((sl) => formatSlotForDisplay(sl, slotLocale));
         rawSlots = slots;
         if (!alreadyConfirmed) {
           nextStep = getNextStep(liveCard, signals);
@@ -784,9 +862,67 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       } catch (calErr) {
         console.error('Calendar lookup failed, falling back to no slots:', calErr);
         if (!alreadyConfirmed) {
+          if (isWaitingCycle && !campaignSelfBooksSlots) preservedDeclinedSlotIds = mergedCard.slot_options;
           liveCard = { ...mergedCard, slot_options: null };
           nextStep = getNextStep(liveCard, signals);
         }
+      }
+    }
+
+    // 5b. ПОДБОР ПОД ПОЖЕЛАНИЕ. Клиент в слот-флоу назвал дни/время ("чт/пт
+    // около 13-14", "3-4 декабря"). Раньше бот показывал ближайшие три окна
+    // независимо от пожелания и по кругу предлагал их снова. Теперь ищем
+    // окна под пожелание; нашлись — показываем их, нет — передаём мастеру
+    // именно это пожелание, а не повторяем неподходящий список.
+    const slotPreference = extracted.slot_preference ?? null;
+    const inSlotFlow =
+      mergedCard.lead_status === 'slots_shown' ||
+      mergedCard.lead_status === 'slots_shown_clarifying' ||
+      mergedCard.lead_status === 'waiting_slots' ||
+      mergedCard.lead_status === 'waiting_slots_pinged' ||
+      nextStep === 'show_tattoo_slots' ||
+      nextStep === 'show_consultation_slots';
+    const preferenceSteps: NextStep[] = [
+      'show_tattoo_slots',
+      'show_consultation_slots',
+      'unclear_slot_choice',
+      'slot_preference_clarify',
+      'slot_change_requested_waiting',
+      'no_more_slots_waiting',
+      'waiting_slots_followup_chat',
+    ];
+    if (
+      !mergedCard.campaign_id &&
+      routeChosen &&
+      inSlotFlow &&
+      !signals.client_picked_slot_id &&
+      hasSlotPreference(slotPreference) &&
+      preferenceSteps.includes(nextStep)
+    ) {
+      const prefType: BookingType = mergedCard.direct_tattoo_allowed === 'yes' ? 'tattoo' : 'consultation';
+      try {
+        const pool = await getAvailableSlots(prefType, 40, null);
+        const matched = filterSlotsByPreference(pool, slotPreference).slice(0, 3);
+        if (matched.length > 0) {
+          liveCard = { ...mergedCard, chosen_slot_id: null, slot_options: matched.map((sl) => sl.id) };
+          slotsDisplay = matched.map((sl) => formatSlotForDisplay(sl, slotLocale));
+          rawSlots = matched;
+          preservedDeclinedSlotIds = null;
+          nextStep = prefType === 'tattoo' ? 'show_tattoo_slots' : 'show_consultation_slots';
+          console.log('Slot preference matched', { count: matched.length, slotPreference });
+        } else if (nextStep === 'show_tattoo_slots' || nextStep === 'show_consultation_slots' || nextStep === 'unclear_slot_choice' || nextStep === 'slot_preference_clarify') {
+          // Под пожелание ничего нет: не показываем неподходящие окна снова,
+          // а передаём пожелание мастеру (лист ожидания). Отклонённые/
+          // показанные окна остаются в карточке как исключённые.
+          liveCard = { ...mergedCard, slot_options: mergedCard.slot_options };
+          slotsDisplay = null;
+          rawSlots = null;
+          preservedDeclinedSlotIds = mergedCard.slot_options;
+          nextStep = 'slot_change_requested_waiting';
+          console.log('Slot preference: no match, handing to master', { slotPreference });
+        }
+      } catch (prefErr) {
+        console.error('Slot preference lookup failed (keeping previous step):', prefErr);
       }
     }
 
@@ -822,7 +958,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           const held = wider.find((sl) => sl.id === bookingSlotId);
           if (held) {
             rawSlots = [...(rawSlots ?? []), held];
-            slotsDisplay = [...(slotsDisplay ?? []), formatSlotForDisplay(held)];
+            slotsDisplay = [...(slotsDisplay ?? []), formatSlotForDisplay(held, slotLocale)];
             liveCard = { ...liveCard, slot_options: [...(liveCard.slot_options ?? []), bookingSlotId] };
           }
         } catch (lookupErr) {
@@ -844,7 +980,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
           chosen_slot_id: null,
           slot_options: freshSlots.map((s) => s.id),
         };
-        slotsDisplay = freshSlots.map(formatSlotForDisplay);
+        slotsDisplay = freshSlots.map((sl) => formatSlotForDisplay(sl, slotLocale));
         nextStep = nextStep === 'campaign_confirm_slot' ? 'campaign_show_slots' : 'slot_taken_pick_again';
       } else {
         const pickedIndex = liveCard.slot_options?.indexOf(bookingSlotId) ?? -1;
@@ -878,7 +1014,13 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // 7. Патч от state machine (статусы/спам-счётчик/сброс слота) —
     // считаем по финальному nextStep, не по первому черновому.
     const patch = getCardPatchForStep(nextStep, liveCard, signals);
-    const finalCard: ClientCard = { ...liveCard, ...patch };
+    let finalCard: ClientCard = { ...liveCard, ...patch };
+    if (
+      preservedDeclinedSlotIds &&
+      (finalCard.lead_status === 'waiting_slots' || finalCard.lead_status === 'waiting_slots_pinged')
+    ) {
+      finalCard = { ...finalCard, slot_options: preservedDeclinedSlotIds };
+    }
 
     // 8. Сохранить в Airtable. Сбой сохранения не должен лишать клиента
     // ответа на текущий ход.
@@ -919,6 +1061,16 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
     } catch (saveErr) {
       console.error('Airtable save failed (non-fatal — client still gets a reply for this turn):', saveErr);
+      // Карточка не сохранилась: на следующем сообщении бот не вспомнит
+      // телефон/выбор клиента. Раньше об этом знал только лог Vercel.
+      try {
+        await sendTelegramMessage(
+          MASTER_TELEGRAM_ID,
+          `⚠️ Не сохранилась карточка клиента (telegram_id=${telegramId}, шаг ${nextStep}): ${sanitizeErrorForMaster(saveErr)}. Последнее сообщение: "${lastMessageForRecord}"`
+        );
+      } catch (alertErr) {
+        console.error('Save-failure alert to master failed:', alertErr);
+      }
     }
 
     // 9. RESPONDER — написать живой ответ клиенту.
@@ -941,6 +1093,14 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       ? `${responderLastMessageBase ?? ''}\n[на фото видно: ${extracted.skin_visual_hint}]`.trim()
       : responderLastMessageBase;
 
+    // ЗАЩИТА ОТ ЗАЦИКЛИВАНИЯ. Сколько раз подряд Инка уже отвечала этим же
+    // шагом. Responder получает число и на повторе меняет подход, а на
+    // третьем подряд одинаковом шаге мастеру уходит пинг: клиент застрял, и
+    // дальше лучше подключиться человеку (реальный случай: клиент на иврите
+    // ходил по кругу между списком окон и «назови номер»).
+    const stepRepeatCount = consecutiveInkaSteps(parseDialogHistory(existing), nextStep);
+    const isStuckLoop = LOOP_GUARD_STEPS.has(nextStep) && stepRepeatCount === 2;
+
     const replyText = await runResponder({
       nextStep,
       clientCard: finalCard,
@@ -954,6 +1114,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // question naturally instead of vaguely.
       lastCampaign: nextStep === 'campaign_return_confirm' ? getCampaign(finalCard.campaign_last_id) : null,
       telegramLanguageCode,
+      stepRepeatCount,
     });
 
     // 9b. РЕКВИЗИТЫ ПРЕДОПЛАТЫ. На шаге подтверждения тату дописываем
@@ -1018,9 +1179,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
             ? contactAnswerToMaster && contactDetails
               ? `📞 ${who} оставил(а) контакт для связи: ${contactDetails}.`
               : null
-            : buildMasterNotification(nextStep, notifyLabel, username, lastMessageForRecord, contactDetails);
+            : buildMasterNotification(
+              nextStep,
+              notifyLabel,
+              username,
+              lastMessageForRecord,
+              contactDetails,
+              recentHistory
+                .filter((t) => t.from === 'client')
+                .slice(-4)
+                .map((t) => `"${t.text}"`)
+                .join(' · ')
+            );
 
     const extraNotes: string[] = [];
+    if (isStuckLoop) {
+      extraNotes.push(
+        `🔁 ${who} застрял(а): Инка третий раз подряд на шаге «${nextStep}». Лучше написать клиенту самому.${contactDetails ? ` Контакт: ${contactDetails}.` : ''} Последнее сообщение: "${lastMessageForRecord}"`
+      );
+    }
     if (isCreatingSecondProject) {
       extraNotes.push(
         `🆕 ${who} начал(а) второй, независимый проект при активной записи. Текущая бронь не изменена — веду второй проект отдельно, как обычного нового клиента.`
@@ -1066,25 +1243,25 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     if (mainNote) {
       const delivered = await deliverToMaster(mainNote, nextStep === 'payment_screenshot_received');
       if (!delivered && GATED_HANDOFF_STEPS.has(nextStep)) {
-        finalReply = failureNotice(nextStep === 'payment_screenshot_received' ? 'screenshot' : 'handoff', lastMessageForRecord);
+        finalReply = failureNotice(nextStep === 'payment_screenshot_received' ? 'screenshot' : 'handoff', lastMessageForRecord, telegramLanguageCode);
         loggedStep = 'master_handoff_failed';
       } else if (!delivered && BOOKING_STEPS.has(nextStep)) {
-        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord)}`.trim();
+        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord, telegramLanguageCode)}`.trim();
       }
     }
     for (const note of extraNotes) {
       const delivered = await deliverToMaster(note);
       if (!delivered && BOOKING_STEPS.has(nextStep) && !mainNote) {
-        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord)}`.trim();
+        finalReply = `${finalReply}\n\n${failureNotice('booking', lastMessageForRecord, telegramLanguageCode)}`.trim();
       }
     }
 
     // 10. Отправить ответ, если он не пустой.
     if (campaignPhotoForwardFailed) {
-      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord)}`.trim();
+      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord, telegramLanguageCode)}`.trim();
     }
     if (referencePhotoForwardFailed) {
-      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord)}`.trim();
+      finalReply = `${finalReply}\n\n${failureNotice('photo', lastMessageForRecord, telegramLanguageCode)}`.trim();
     }
     let replyDelivered = false;
     if (chatId && finalReply) {
@@ -1112,10 +1289,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // жалобе клиента или логам Vercel постфактум.
     if (chatId && !clientReplySent) {
       try {
-        await sendTelegramMessage(
-          chatId,
-          'что-то пошло не так на моей стороне 🙏 напиши, пожалуйста, чуть позже — я уже разбираюсь.'
-        );
+        await sendTelegramMessage(chatId, failureNotice('error', message.text ?? message.caption ?? null, message.from?.language_code ?? null));
       } catch (fallbackErr) {
         console.error('Fallback client message failed:', fallbackErr);
       }
@@ -1294,13 +1468,19 @@ function clientCardToAirtableFields(
   };
 }
 
+// Сообщение клиента в листе ожидания похоже на новое пожелание по дню/времени
+// (цифра, день недели на иврите/русском/английском).
+const WAITING_PREFERENCE_RE =
+  /\d|יום|ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת|понедельн|вторник|сред[ау]|четверг|пятниц|суббот|воскресен|\b(mon|tue|wed|thu|fri|sat|sun)/i;
+
 // Текст уведомления мастеру для шагов, где Ане нужно что-то узнать или сделать.
 function buildMasterNotification(
   step: NextStep,
   clientLabel: string,
   username: string,
   lastMessage: string,
-  contactDetails = ''
+  contactDetails = '',
+  clientHistory = ''
 ): string | null {
   const who = username ? `${clientLabel} (@${username})` : clientLabel;
   switch (step) {
@@ -1324,7 +1504,16 @@ function buildMasterNotification(
       // Reached only right after Inka asked what doesn't fit (day/time) and
       // whether there's a preference (see NextStep slot_preference_clarify)
       // — lastMessage here IS that answer, in the client's own words.
-      return `⏳ ${who} посмотрел(а) предложенные времена, но ни одно не подошло. Предпочтение по дню/времени: "${lastMessage}" — подходящих вариантов пока нет, спишись, когда появятся.`;
+      // Пожелание клиент часто дописывает следующими сообщениями («четверг
+      // или пятница» → «около 13-14»), поэтому прикладываем последние
+      // реплики клиента и контакт — иначе мастеру нечего искать.
+      return `⏳ ${who} посмотрел(а) предложенные времена, но ни одно не подошло. Предпочтение по дню/времени: "${lastMessage}"${clientHistory ? `\nПоследние сообщения клиента: ${clientHistory}` : ''}${contactDetails ? `\nКонтакт: ${contactDetails}.` : ''}\nПодходящих вариантов пока нет, спишись, когда появятся.`;
+    case 'waiting_slots_followup_chat':
+      // Клиент уже в листе ожидания и назвал новые дни/время — без пинга
+      // мастер этого не узнает (раньше такие уточнения терялись).
+      return WAITING_PREFERENCE_RE.test(lastMessage)
+        ? `⏳ ${who} (лист ожидания) уточнил(а) пожелание по времени: "${lastMessage}"${contactDetails ? `\nКонтакт: ${contactDetails}.` : ''}`
+        : null;
     case 'no_more_slots_waiting':
       return `⏳ ${who} в листе ожидания — подходящих слотов сейчас нет.${contactDetails ? ` Контакт: ${contactDetails}.` : ''}`;
     default:

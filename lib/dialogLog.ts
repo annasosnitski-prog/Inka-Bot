@@ -97,6 +97,19 @@ export function inkaRepliesSinceStep(entries: DialogEntry[], step: string): numb
   return null;
 }
 
+// Сколько последних ответов Инки ПОДРЯД были этим шагом (0 — последний
+// ответ был другим шагом или ответов нет). Нужно для защиты от зацикливания.
+export function consecutiveInkaSteps(entries: DialogEntry[], step: string): number {
+  let count = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.from !== 'inka') continue;
+    if (e.step !== step) break;
+    count++;
+  }
+  return count;
+}
+
 // Шаг последнего ответа Инки. undefined — ответов нет или старая история
 // без отметок шагов.
 export function lastInkaStep(entries: DialogEntry[]): string | undefined {
