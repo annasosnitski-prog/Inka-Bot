@@ -48,8 +48,6 @@ import { isProjectRecordClosed, resolveActiveProjects } from '../lib/airtable';
 import { getDepositAmount } from '../lib/masters';
 import { pickVisionTelegramPhoto } from '../lib/telegramApi';
 import {
-  shouldSendLatePaymentReminder,
-  shouldSendEarlyPaymentReminder,
   shouldSendWarmLeadReminder,
   pickWaitingListSlotType,
 } from '../lib/reminderWindows';
@@ -914,22 +912,6 @@ console.log('\n▶ computeDayBlockInfo — блокировки мастера �
 }
 // Закрытие бота — это тоже "бронь бота" для обратного потока в Дневник (не ЗАНЯТО).
 ok('закрытие /закрой — isBotBooking true (без данных клиента, но от бота)', isBotBooking(`[ТАТУ] ${MASTER_CLOSED_MARKER}`));
-
-console.log('\n▶ shouldSendLatePaymentReminder — окно ≤N часов до слота, слот ещё не наступил');
-ok('за 36ч ровно (граница) → true', shouldSendLatePaymentReminder(36, 36));
-ok('за 35.9ч → true', shouldSendLatePaymentReminder(35.9, 36));
-ok('за 36.1ч → false (ещё рано)', !shouldSendLatePaymentReminder(36.1, 36));
-ok('за 0.1ч → true', shouldSendLatePaymentReminder(0.1, 36));
-ok('ровно 0 (слот наступает сейчас) → false', !shouldSendLatePaymentReminder(0, 36));
-ok('отрицательное (слот уже прошёл) → false', !shouldSendLatePaymentReminder(-1, 36));
-
-console.log('\n▶ shouldSendEarlyPaymentReminder — ≥N часов с брони, но ещё не в зоне позднего окна');
-ok('24ч с брони, слот далеко (100ч) → true', shouldSendEarlyPaymentReminder(24, 24, 100, 36));
-ok('23.9ч с брони → false (ещё рано)', !shouldSendEarlyPaymentReminder(23.9, 24, 100, 36));
-ok('24ч с брони, слот уже в зоне позднего окна (20ч) → false (не дублируем)', !shouldSendEarlyPaymentReminder(24, 24, 20, 36));
-ok('24ч с брони, слот ровно на границе позднего окна (36ч) → false', !shouldSendEarlyPaymentReminder(24, 24, 36, 36));
-ok('24ч с брони, слот чуть за границей (36.1ч) → true', shouldSendEarlyPaymentReminder(24, 24, 36.1, 36));
-ok('нет booked_slot_start_iso (hoursRemaining=null), 24ч с брони → true', shouldSendEarlyPaymentReminder(24, 24, null, 36));
 
 console.log('\n▶ shouldSendWarmLeadReminder — тёплый лид молчит ≥N часов после цены');
 ok('20ч ровно (граница) → true', shouldSendWarmLeadReminder(20, 20));

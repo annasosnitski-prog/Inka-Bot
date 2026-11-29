@@ -12,7 +12,7 @@
 //
 // Этот эндпоинт сам смотрит календарь и, если для нужного типа (тату/
 // консультация/кампейн) появились варианты — пишет клиенту НАПРЯМУЮ (в
-// отличие от payment-reminders/warm-lead-reminders, которые только пингуют
+// отличие от warm-lead-reminders, которые только пингуют
 // мастера): это чисто информационный шаг, прямое выполнение уже данного
 // клиенту обещания "как появится — напишу" (см. no_more_slots_waiting в
 // responderPrompt.txt), без элемента давления/продажи — поэтому не требует
@@ -56,7 +56,7 @@ import { pickWaitingListSlotType } from '../../lib/reminderWindows';
 import { getCampaign } from '../../lib/campaigns';
 import { parseCampaignData } from '../../lib/campaignFlow';
 
-// Тот же ID мастера, что и в payment-reminders/warm-lead-reminders —
+// Тот же ID мастера, что и в warm-lead-reminders —
 // сюда же уходит короткое уведомление, что бот сам написал клиенту
 // (Аня иначе узнаёт об этом только если клиент ей перескажет).
 // telegram_id мастера — свой для каждого деплоя (см. MASTER_NAME в lib/admin.ts
