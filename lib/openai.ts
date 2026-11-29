@@ -33,7 +33,9 @@ export async function callOpenAIChat(opts: CallOpenAIChatOptions): Promise<strin
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    let response: Response;
+    try {
+      response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -45,14 +47,25 @@ export async function callOpenAIChat(opts: CallOpenAIChatOptions): Promise<strin
         ...(opts.responseFormatJson ? { response_format: { type: 'json_object' as const } } : {}),
         messages: opts.messages,
       }),
-    });
+      });
+    } catch (netErr) {
+      // Сетевой сбой (обрыв, DNS) — такой же временный, как 5xx.
+      lastError = new Error(`${opts.label} OpenAI network error: ${String(netErr)}`);
+      if (attempt < RETRY_DELAYS_MS.length) {
+        await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+        continue;
+      }
+      throw lastError;
+    }
 
     if (!response.ok) {
       const errText = await response.text();
       lastError = new Error(`${opts.label} OpenAI call failed: ${response.status} ${errText}`);
       // Повторяем только серверные ошибки (5xx) — на них стоит переждать и попробовать
       // снова; 4xx (неверный ключ, лимиты, плохой запрос) повторять бессмысленно.
-      if (response.status >= 500 && attempt < RETRY_DELAYS_MS.length) {
+      // 429 (лимит запросов) тоже временный: раньше клиент сразу получал
+      // «что-то пошло не так».
+      if ((response.status >= 500 || response.status === 429) && attempt < RETRY_DELAYS_MS.length) {
         await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
         continue;
       }
