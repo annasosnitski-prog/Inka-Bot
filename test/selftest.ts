@@ -11,6 +11,7 @@
 //   node /tmp/inka-test/test/selftest.js
 // ============================================================
 
+import { isIdeaUnsureText, wantsToBookText } from '../lib/clientIntent';
 import {
   getNextStep,
   getCardPatchForStep,
@@ -1038,6 +1039,48 @@ ok(
   'список: длинный режется до лимита',
   formatClientsList(Array.from({ length: 60 }, (_, i) => ({ fields: { name: `К${i}`, username: 'u'.repeat(20), telegram_id: 2000000 + i } })), null).length < 4096
 );
+
+
+// ================= Зацикливание «что хочешь набить?» (диалог he_coverup, 30.11) =================
+console.log('\n▶ «хочу запись» и «не знаю» не зацикливают бота');
+{
+  for (const t of ['כן רוצה תור', 'רוצה תור', 'хочу запись', 'хочу записаться', 'I want an appointment', 'אשמח לקבוע פגישה']) {
+    ok(`просьба о записи: «${t}»`, wantsToBookText(t));
+  }
+  for (const t of ['איך לקבוע תור?', 'как записаться?', 'מאיפה אתה', 'hello', '']) {
+    ok(`не просьба о записи: «${t}»`, !wantsToBookText(t));
+  }
+  for (const t of ['לא יודעת', 'לא יודע', 'עדיין לא יודעת', 'אין לי מושג', 'не знаю', 'пока не знаю', "I don't know", 'not sure']) {
+    ok(`«не знаю»: «${t}»`, isIdeaUnsureText(t));
+  }
+  for (const t of ['לא יודעת אם לעשות פרח או ירח', 'не знаю, может цветок на плечо', 'פרח']) {
+    ok(`не «не знаю»: «${t}»`, !isIdeaUnsureText(t));
+  }
+  const fresh = { idea: null, size: null, placement: null, consultation_needed: null,
+    price_quoted: null, price_shown: null, value_shown: null, wants_to_book: null, phone: null, client_name: null } as Partial<ClientCard>;
+  // 1) «מאיפה אתה» — не out_of_scope, остаёмся на ask_idea
+  eq('вопрос «откуда ты» (не out_of_scope) → ask_idea', step(fresh, { last_inka_step: 'ask_idea' }), 'ask_idea');
+  // 2) «כן רוצה תור» до идеи → бронь консультации, а не ask_idea
+  eq('«хочу запись» без идеи → ask_phone (консультация)',
+    step(fresh, { client_wants_consultation: true, last_inka_step: 'ask_idea' }), 'ask_phone');
+  // «хочу запись»: даты сразу, телефон/имя после выбора окна
+  eq('«хочу запись» + окна есть → show_consultation_slots (даты первыми)',
+    step({ ...fresh, slot_options: ['ev1', 'ev2'] }, { client_wants_consultation: true, client_asks_for_slots: true, last_inka_step: 'ask_idea' }),
+    'show_consultation_slots');
+  // 3) «לא יודעת» → помощь сузить, не тот же вопрос
+  eq('«не знаю» после ask_idea → ask_idea_help',
+    step(fresh, { client_idea_unsure: true, last_inka_step: 'ask_idea' }), 'ask_idea_help');
+  // 4) не знает и после помощи → идём дальше, не третий раз про идею
+  eq('«не знаю» и после ask_idea_help → ask_placement (не по кругу)',
+    step(fresh, { client_idea_unsure: true, last_inka_step: 'ask_idea_help' }), 'ask_placement');
+  // 5) названная идея после помощи → обычный ход
+  eq('идея названа → не ask_idea_help',
+    step({ ...fresh, idea: 'цветок' }, { last_inka_step: 'ask_idea_help' }), 'ask_placement');
+  // 6) клиент уже записан → ask_idea_help не вмешивается в пост-бронь
+  eq('консультация назначена, «не знаю» → не ask_idea_help',
+    step({ ...fresh, lead_status: 'consultation_booked', phone: '05011', client_name: 'Дана' },
+      { client_idea_unsure: true, last_inka_step: 'ask_idea' }), 'booked_followup_chat');
+}
 
 // ================= ИТОГ =================
 console.log(`\n${'='.repeat(40)}`);

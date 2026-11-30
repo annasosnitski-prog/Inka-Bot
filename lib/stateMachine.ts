@@ -214,6 +214,10 @@ export interface MessageSignals {
   // подъехать", "давай на консультацию"), at ANY point — also before the
   // price. See isEarlyConsultation.
   client_wants_consultation?: boolean;
+  // Code (lib/clientIntent.ts): client answered the idea question with
+  // "не знаю / לא יודעת" (Inka's previous step was ask_idea / ask_idea_help).
+  // Triggers one narrowing reply instead of repeating the same question.
+  client_idea_unsure?: boolean;
   // Computed by code from dialog_history: the step of Inka's previous reply.
   // Used so a post-booking question is never asked twice in a row.
   last_inka_step?: string | null;
@@ -259,6 +263,9 @@ export type NextStep =
   | 'booked_photo_forwarded'
   | 'handle_photo_no_caption'
   | 'ask_idea'
+  // Client said "don't know" to ask_idea: help narrow (style/zone/size/
+  // reference) or offer the consultation — never the same question again.
+  | 'ask_idea_help'
   | 'ask_placement'
   | 'ask_size'
   | 'ask_existing_tattoo_or_skin'
@@ -632,7 +639,16 @@ export function getNextStep(card: ClientCard, signals: MessageSignals): NextStep
   if (isEarlyConsultation(card, signals)) return bookingContactsOrSlots(card, signals);
 
   // Diagnosis / pricing inputs.
-  if (!card.idea) return 'ask_idea';
+  if (!card.idea) {
+    // "Не знаю" в ответ на вопрос про идею: один раз помогаем сузить, а если
+    // и после этого не знает — не ходим по кругу, идём к следующему вопросу.
+    if (signals.client_idea_unsure && signals.last_inka_step !== 'ask_idea_help') {
+      return 'ask_idea_help';
+    }
+    if (!(signals.client_idea_unsure && signals.last_inka_step === 'ask_idea_help')) {
+      return 'ask_idea';
+    }
+  }
   if (!card.placement) return 'ask_placement';
   if (!card.size) return 'ask_size';
   if (!card.existing_tattoo) return 'ask_existing_tattoo_or_skin';
