@@ -231,7 +231,7 @@ withEnv({ MASTER_PROFILE: 'platon' }, () => {
 });
 withEnv({ MASTER_PROFILE: 'anya' }, () => {
   const t = buildResponderPrompt();
-  ok('Аня: называет предоплату 200₪ при консультации', /нужна предоплата 200₪/.test(t));
+  ok('Аня: предоплата 200₪ только после очной встречи', t.includes('ПОСЛЕ этой встречи') && t.includes('200₪'));
 });
 
 withEnv({ MASTER_PROFILE: 'platon' }, () => {
@@ -275,7 +275,7 @@ ok('Extractor: возврат после паузы = новый запрос', 
   const ra = buildResponderPrompt(anya);
   ok('падеж: «передала Платону», у Ани «Ане»', rp.includes('передала Платону') && !rp.includes('передала Платон,') && ra.includes('передала Ане'));
   ok('шаг service_gate_followup_chat есть в промпте', rp.includes('service_gate_followup_chat') && ra.includes('service_gate_followup_chat'));
-  ok('Платон: предоплата 400₪ после очной встречи', rp.includes('ПОСЛЕ этой встречи') && rp.includes('400₪') && !ra.includes('ПОСЛЕ этой встречи'));
+  ok('Платон: предоплата 400₪ после очной встречи', rp.includes('ПОСЛЕ этой встречи') && rp.includes('400₪') && ra.includes('200₪'));
 }
 
 {
