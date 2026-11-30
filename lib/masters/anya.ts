@@ -16,7 +16,7 @@ export const anya: MasterProfile = {
   depositAmount: '200',
   consultationDepositNote:
     'Сразу назови предоплату: если по итогам консультации решишь записываться — нужна предоплата {{DEPOSIT}}₪ (входит в общую стоимость).',
-  consultationMode: 'chat',
+  consultationMode: 'in_person',
   timezone: 'Asia/Jerusalem',
   excludesColorRealism: false,
   totalEstimateDisclosureLimit: 2500,

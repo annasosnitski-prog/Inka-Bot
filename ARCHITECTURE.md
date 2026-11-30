@@ -18,7 +18,7 @@
 нет (раньше было у Ани: `direct_tattoo_allowed`, `confirm_slot_awaiting_payment`,
 реквизиты `PAYMENT_BIT/BANK`, cron `payment-reminders`). Любой запрос на тату
 код переводит в `consultation_needed = 'yes'` (`normalizeExtractorOutput`).
-Формат консультации (переписка/очно) — `consultationMode` профиля. Про
+Формат консультации (переписка/очно) — `consultationMode` профиля; с 2026-11-30 у Ани и Платона очно (`[КОНС]`), чат-режим (`[ЧАТ]`) остаётся в ядре. Про
 предоплату бот только предупреждает текстом профиля
 (`consultationDepositNote`): она будет после консультации, если договорятся.
 

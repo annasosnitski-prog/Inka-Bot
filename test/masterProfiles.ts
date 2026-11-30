@@ -148,8 +148,13 @@ for (const [label, build] of [
     r.includes('Платону, он напишет') && a.includes('Ане, она напишет'));
   ok('responder: all_done без запрета на выяснение, есть undecided_followup_chat',
     a.includes('undecided_followup_chat') && !a.includes('барьер не выясняем') && !a.includes('Барьер не выясняем'));
-  ok('responder: master_contact_requested задаёт вопрос про канал/номер, когда связи нет',
-    a.includes('КАК МАСТЕР СВЯЖЕТСЯ') && a.includes('сюда в телеграм или в вотсап'));
+  // Аня теперь очно; чат-режим ядра проверяем временным переключением.
+  const prevMode = anya.consultationMode;
+  anya.consultationMode = 'chat';
+  const aChat = buildResponderPrompt(anya);
+  anya.consultationMode = prevMode;
+  ok('responder: master_contact_requested задаёт вопрос про канал/номер, когда связи нет (чат-режим)',
+    aChat.includes('КАК МАСТЕР СВЯЖЕТСЯ') && aChat.includes('сюда в телеграм или в вотсап'));
   ok('responder: нет выдумывания скидок и способов связи', a.includes('скидок и особых') && a.includes('Способов связи'));
 }
 
@@ -235,9 +240,9 @@ withEnv({ MASTER_PROFILE: 'platon' }, () => {
   ok('Платон: «/добавить чат» и «конса» → [КОНС]', ['чат', 'конса'].every((w) => { const r = parseAddSlotCommand(`${w} завтра 10:00-10:30`, new Date('2026-07-13T09:00:00Z')); return r.ok && r.tag === '[КОНС]'; }));
 });
 withEnv({ MASTER_PROFILE: 'anya' }, () => {
-  ok('Аня: слот консультации [ЧАТ] → «(по переписке)»', tagDisplayLabel('[ЧАТ]') === ' (по переписке)');
-  ok('Аня: бот предлагает только [ЧАТ]', JSON.stringify(tagsForRequest('consultation')) === JSON.stringify(['[ЧАТ]']));
-  ok('Аня: «чат» и «конса» → [ЧАТ]', ['чат', 'конса'].every((w) => { const r = parseAddSlotCommand(`${w} завтра 10:00-10:30`, new Date('2026-07-13T09:00:00Z')); return r.ok && r.tag === '[ЧАТ]'; }));
+  ok('Аня: слот консультации [КОНС] → «(в студии)»', tagDisplayLabel('[КОНС]') === ' (в студии)');
+  ok('Аня: бот предлагает только [КОНС]', JSON.stringify(tagsForRequest('consultation')) === JSON.stringify(['[КОНС]']));
+  ok('Аня: «чат» и «конса» → [КОНС]', ['чат', 'конса'].every((w) => { const r = parseAddSlotCommand(`${w} завтра 10:00-10:30`, new Date('2026-07-13T09:00:00Z')); return r.ok && r.tag === '[КОНС]'; }));
 });
 ok('бронь [КОНС] → КОНС ЗАПИСЬ', busyMarkerForTag('[КОНС]', 'consultation') === 'КОНС ЗАПИСЬ');
 
@@ -276,7 +281,12 @@ ok('Extractor: возврат после паузы = новый запрос', 
 {
   const rp = buildResponderPrompt(platon);
   const ra = buildResponderPrompt(anya);
-  ok('канал связи: у Ани спрашиваем, у Платона (очно) нет', ra.includes('сюда в телеграм или в вотсап?". Для тату') && rp.includes('Канал связи НЕ спрашивай'));
+  ok('канал связи: у Ани и Платона (очно) не спрашиваем', ra.includes('Канал связи НЕ спрашивай') && rp.includes('Канал связи НЕ спрашивай'));
+  const prevMode = anya.consultationMode;
+  anya.consultationMode = 'chat';
+  const raChat = buildResponderPrompt(anya);
+  anya.consultationMode = prevMode;
+  ok('канал связи: в чат-режиме спрашиваем', raChat.includes('сюда в телеграм или в вотсап?". Для тату'));
   ok('соцсеть спрашиваем после записи у обоих', rp.includes('и если пользуешься — скинь инстаграм') && ra.includes('и если пользуешься — скинь инстаграм'));
   ok('плейсхолдеры подставлены', !/\{\{(CONTACT_CHANNEL_ASK|SOCIAL_AFTER_BOOKING)\}\}/.test(rp + ra));
 }
