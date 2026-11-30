@@ -4,6 +4,7 @@ import {
   type ClientCard,
   type MessageSignals,
 } from '../lib/stateMachine';
+import { anya } from '../lib/masters/anya';
 import { mergeClientCard } from '../lib/clientCardMerge';
 import type { ExtractorOutput } from '../lib/extractor';
 
@@ -194,6 +195,11 @@ eq(
   ),
   'ask_name'
 );
+{
+  // У Ани консультация очная; ветку чат-режима проверяем временным переключением.
+  const prevMode = anya.consultationMode;
+  anya.consultationMode = 'chat';
+  try {
 eq(
   'same agreement, phone+name known, chat-mode channel missing — ask for it',
   getNextStep(
@@ -202,6 +208,8 @@ eq(
   ),
   'ask_contact_channel'
 );
+  } finally { anya.consultationMode = prevMode; }
+}
 eq(
   'same agreement, nothing known yet and no slots fetched — waiting, not a ping',
   getNextStep(

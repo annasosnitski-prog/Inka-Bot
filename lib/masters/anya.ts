@@ -15,8 +15,8 @@ export const anya: MasterProfile = {
   website: 'inkanya.co.il',
   depositAmount: '200',
   consultationDepositNote:
-    'Сразу назови предоплату: если по итогам консультации решишь записываться — нужна предоплата {{DEPOSIT}}₪ (входит в общую стоимость).',
-  consultationMode: 'chat',
+    'Обязательно предупреди: если на очной встрече с мастером вы договоритесь о проекте, клиенту нужно будет оставить предоплату {{DEPOSIT}}₪ ПОСЛЕ этой встречи (она входит в общую стоимость); до встречи ничего платить не нужно. Реквизиты и способ оплаты не называй и не обещай: бот предоплату не берёт, мастер {{MASTER_SELF}} объяснит оплату и подтвердит запись.',
+  consultationMode: 'in_person',
   timezone: 'Asia/Jerusalem',
   excludesColorRealism: false,
   totalEstimateDisclosureLimit: 2500,

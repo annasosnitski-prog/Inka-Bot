@@ -47,6 +47,15 @@ import { formatDialogHistory, type DialogEntry } from '../lib/dialogLog';
 import { parseAddSlotCommand, parseCloseCommand, parseDeleteCommand } from '../lib/addSlotParser';
 import { isProjectRecordClosed, resolveActiveProjects } from '../lib/airtable';
 import { getDepositAmount } from '../lib/masters';
+import { anya } from '../lib/masters/anya';
+
+// У Ани консультация очная (in_person); ветку «консультация в переписке»
+// ядро всё ещё поддерживает — проверяем её, временно переключив профиль.
+function withChatMode(fn: () => void) {
+  const prev = anya.consultationMode;
+  anya.consultationMode = 'chat';
+  try { fn(); } finally { anya.consultationMode = prev; }
+}
 import { pickVisionTelegramPhoto } from '../lib/telegramApi';
 import {
   shouldSendWarmLeadReminder,
@@ -274,6 +283,7 @@ eq('тату: телефон и имя есть → show_consultation_slots',
 eq('консультация: телефон есть, имя не названо → ask_name (раньше канала связи)',
   step({ consultation_needed: 'yes', category: 'large', phone: '05011', client_name: null }),
   'ask_name');
+withChatMode(() => {
 eq('консультация: имя есть, канал не указан → ask_contact_channel (не ask_name)',
   step({ consultation_needed: 'yes', category: 'large', phone: '05011', client_name: 'Оля', contact_channel: null }),
   'ask_contact_channel');
@@ -285,8 +295,9 @@ eq('консультация: телефон есть, канал не указ�
 eq('консультация: телефон и канал есть → show_consultation_slots (не тормозит на ask_social/канале)',
   step({ consultation_needed: 'yes', category: 'large', phone: '05011', contact_channel: 'whatsapp' }),
   'show_consultation_slots');
-eq('Аня (консультация в переписке): канал не указан → ask_contact_channel',
+eq('чат-режим (консультация в переписке): канал не указан → ask_contact_channel',
   step({ phone: '05011', contact_channel: null }), 'ask_contact_channel');
+});
 
 console.log('\n▶ getNextStep — соцсеть НЕ задерживает слоты (спрашиваем после записи)');
 eq('тату: соцсеть ещё не спрашивали → всё равно show_consultation_slots',
@@ -642,16 +653,16 @@ expectOk('walkin пятница (старое слово → новый тег)'
 expectOk('вокин через дефис', 'вок-ин пятница 12-14', { tag: '[ОКНО]', date: '2026-07-17', startTime: '12:00', endTime: '14:00' });
 expectOk('олкин (гарантированная опечатка диктовки)', 'олкин пятница 12:00-14:00', { tag: '[ОКНО]', date: '2026-07-17', startTime: '12:00', endTime: '14:00' });
 expectOk('окно — новое канонич. слово', 'окно пятница 12:00-14:00', { tag: '[ОКНО]', date: '2026-07-17', startTime: '12:00', endTime: '14:00' });
-expectOk('online завтра (старое слово → новый тег)', 'online завтра 10:00-10:30', { tag: '[ЧАТ]', date: '2026-07-14', startTime: '10:00', endTime: '10:30' });
-expectOk('видео завтра (старое слово тега [ВИДЕО] → [ЧАТ])', 'видео завтра 10:00-10:30', { tag: '[ЧАТ]', date: '2026-07-14', startTime: '10:00', endTime: '10:30' });
-expectOk('чат — новое канонич. слово', 'чат завтра 10:00-10:30', { tag: '[ЧАТ]', date: '2026-07-14', startTime: '10:00', endTime: '10:30' });
-expectOk('онлайн приоритетнее приём', 'консультация онлайн завтра 09:00-09:30', { tag: '[ЧАТ]', date: '2026-07-14', startTime: '09:00', endTime: '09:30' });
+expectOk('online завтра (старое слово → новый тег)', 'online завтра 10:00-10:30', { tag: '[КОНС]', date: '2026-07-14', startTime: '10:00', endTime: '10:30' });
+expectOk('видео завтра (старое слово тега [ВИДЕО] → [КОНС] у Ани)', 'видео завтра 10:00-10:30', { tag: '[КОНС]', date: '2026-07-14', startTime: '10:00', endTime: '10:30' });
+expectOk('чат — новое канонич. слово', 'чат завтра 10:00-10:30', { tag: '[КОНС]', date: '2026-07-14', startTime: '10:00', endTime: '10:30' });
+expectOk('онлайн приоритетнее приём', 'консультация онлайн завтра 09:00-09:30', { tag: '[КОНС]', date: '2026-07-14', startTime: '09:00', endTime: '09:30' });
 expectOk('walkin явная дата', 'walkin 20.07 15:00-18:00', { tag: '[ОКНО]', date: '2026-07-20', startTime: '15:00', endTime: '18:00' });
 expectOk('walkin дата словом', 'walkin 20 июля 15:00-18:00', { tag: '[ОКНО]', date: '2026-07-20', startTime: '15:00', endTime: '18:00' });
 expectOk('сегодня = день недели (понедельник)', 'walkin понедельник 12:00-13:00', { tag: '[ОКНО]', date: '2026-07-13', startTime: '12:00', endTime: '13:00' });
-expectOk('сегодня явно', 'online сегодня 18:00-18:30', { tag: '[ЧАТ]', date: '2026-07-13', startTime: '18:00', endTime: '18:30' });
+expectOk('сегодня явно', 'online сегодня 18:00-18:30', { tag: '[КОНС]', date: '2026-07-13', startTime: '18:00', endTime: '18:30' });
 expectOk('послезавтра', 'walkin послезавтра 11-12', { tag: '[ОКНО]', date: '2026-07-15', startTime: '11:00', endTime: '12:00' });
-expectOk('воскресенье (после пятницы)', 'онлайн воскресенье 09:00-09:20', { tag: '[ЧАТ]', date: '2026-07-19', startTime: '09:00', endTime: '09:20' });
+expectOk('воскресенье (после пятницы)', 'онлайн воскресенье 09:00-09:20', { tag: '[КОНС]', date: '2026-07-19', startTime: '09:00', endTime: '09:20' });
 expectOk('«с 12 до 14»', 'walkin пятница с 12 до 14', { tag: '[ОКНО]', date: '2026-07-17', startTime: '12:00', endTime: '14:00' });
 expectOk('явная дата в прошлом года без года → следующий год', 'walkin 01.01 10:00-11:00', { tag: '[ОКНО]', date: '2027-01-01', startTime: '10:00', endTime: '11:00' });
 
@@ -659,7 +670,7 @@ expectOk('явная дата в прошлом года без года → с�
 // короткие 2-буквенные аббревиатуры дней недели остались непроверенными
 // в первой версии тестов и не поймали баг сразу.
 expectOk('короткая аббревиатура «вт» (вторник)', 'walkin вт 09:00-10:00', { tag: '[ОКНО]', date: '2026-07-14', startTime: '09:00', endTime: '10:00' });
-expectOk('короткая аббревиатура «сб» (суббота)', 'online сб 11:00-11:30', { tag: '[ЧАТ]', date: '2026-07-18', startTime: '11:00', endTime: '11:30' });
+expectOk('короткая аббревиатура «сб» (суббота)', 'online сб 11:00-11:30', { tag: '[КОНС]', date: '2026-07-18', startTime: '11:00', endTime: '11:30' });
 // "послезавтра" содержит подстроку "завтра" — не должно её перебивать.
 expectOk('послезавтра не путается с завтра', 'walkin послезавтра 08:00-09:00', { tag: '[ОКНО]', date: '2026-07-15', startTime: '08:00', endTime: '09:00' });
 
@@ -739,7 +750,7 @@ console.log('\n▶ 4 тега слотов — подбор / распознав
 // tagsForRequest: боту клиенту можно предложить ТОЛЬКО ОКНО/ЧАТ —
 // [ТАТУ]/[ПРИЁМ] это Дневник-сессии мастера, никогда не оффер клиенту.
 ok('тату → только [ОКНО]', JSON.stringify(tagsForRequest('tattoo')) === JSON.stringify(['[ОКНО]']));
-ok('консультация → только [ЧАТ]', JSON.stringify(tagsForRequest('consultation')) === JSON.stringify(['[ЧАТ]']));
+ok('консультация → только [КОНС] (Аня очно)', JSON.stringify(tagsForRequest('consultation')) === JSON.stringify(['[КОНС]']));
 // tagOf: распознавание тега по названию события
 eq('tagOf [ОКНО]', tagOf('[ОКНО] окно с 12'), '[ОКНО]');
 eq('tagOf [ЧАТ]', tagOf(' [ЧАТ] вечер'), '[ЧАТ]');
