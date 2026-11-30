@@ -13,6 +13,7 @@ import { getNextStep, getCardPatchForStep, getEffectivePickedSlotId, isEarlyCons
 import type { ClientCard, MessageSignals, NextStep } from '../../lib/stateMachine';
 import { runResponder } from '../../lib/responder';
 import { runAdmin } from '../../lib/admin';
+import { isIdeaUnsureText, wantsToBookText } from '../../lib/clientIntent';
 import { appendDialogTurn, consecutiveInkaSteps, inkaRepliesSinceStep, lastInkaStep, parseDialogHistory, recentDialogForModel } from '../../lib/dialogLog';
 import { getAvailableSlots, bookSlot, formatSlotForDisplay, detectSlotLocale, filterSlotsByPreference, hasSlotPreference } from '../../lib/calendar';
 import type { BookingType, AvailableSlot } from '../../lib/calendar';
@@ -65,7 +66,7 @@ const GATED_HANDOFF_STEPS = new Set<string>([
 ]);
 // Шаги, которые при повторе подряд означают, что диалог буксует.
 const LOOP_GUARD_STEPS = new Set<string>([
-  'ask_idea', 'ask_placement', 'ask_size', 'ask_existing_tattoo_or_skin',
+  'ask_idea', 'ask_idea_help', 'ask_placement', 'ask_size', 'ask_existing_tattoo_or_skin',
   'ask_phone', 'ask_name', 'ask_contact_channel', 'slot_held_ask_contacts',
   'ask_wants_to_book', 'clarify_booking_intent', 'clarify_service_fit',
   'show_consultation_slots', 'unclear_slot_choice',
@@ -617,10 +618,19 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       // Клиент сам спрашивает, когда можно прийти / какие окна — тогда время
       // показывается раньше телефона (см. bookingContactsOrSlots). Страховка
       // регуляркой на случай промаха Extractor.
-      client_wants_consultation: extracted.client_wants_consultation === true,
+      // «хочу запись / רוצה תור» — бот записывает только на консультацию,
+      // значит это просьба о ней; регулярка — страховка от промаха Extractor.
+      client_wants_consultation:
+        extracted.client_wants_consultation === true || wantsToBookText(messageText),
+      client_idea_unsure:
+        ['ask_idea', 'ask_idea_help'].includes(lastInkaStep(parseDialogHistory(existing)) ?? '') &&
+        isIdeaUnsureText(messageText),
       last_inka_step: lastInkaStep(parseDialogHistory(existing)),
       client_asks_for_slots:
         extracted.client_asks_for_slots === true ||
+        // «хочу запись» — сначала даты, телефон и имя спрашиваем после выбора
+        // окна (Anna, 30.11).
+        wantsToBookText(messageText) ||
         /когда\s+(можно\s+)?(прийти|придти|записаться)|какие\s+(есть\s+)?(даты|окна|дни|свободные)|когда\s+(у\s+(него|не[её]|мастера)\s+)?(есть\s+)?(свободн|окн)|покажи(те)?\s+(окна|даты|время|свободн)/i.test(messageText ?? '') ||
         /מתי\s+(אפשר|אפשרי|יש|פנוי)|מה\s+(יש\s+)?פנוי|איזה\s+(ימים|תאריכים|שעות|זמנים)\s+(יש|פנוי)|יש\s+(תור|תורים|מקום|זמן|חלון|חלונות)\s+(פנוי|ב|השבוע|לשבוע)|when\s+(can\s+i\s+come|are\s+you\s+free)|(free|available)\s+(slots|dates|times)/i.test(messageText ?? ''),
       undecided_replies_ago: inkaRepliesSinceStep(parseDialogHistory(existing), 'undecided_followup_chat'),
